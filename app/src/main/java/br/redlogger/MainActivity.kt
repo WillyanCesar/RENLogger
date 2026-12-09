@@ -76,9 +76,11 @@ class MainActivity : ComponentActivity() {
             ) }
             LoggerTheme(mode) {
                 val state by model.state.collectAsState()
-                LoggerScreen(state, mode) { newMode ->
-                    mode = newMode
-                    prefs.edit().putString("theme", mode.name).apply()
+                UpdateFlow { installedVersion, checking, checkNow ->
+                    LoggerScreen(state, mode, installedVersion, checking, checkNow) { newMode ->
+                        mode = newMode
+                        prefs.edit().putString("theme", mode.name).apply()
+                    }
                 }
             }
         }
@@ -113,7 +115,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun LoggerScreen(state: LoggerState, mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
+    private fun LoggerScreen(
+        state: LoggerState, mode: ThemeMode, installedVersion: String, checking: Boolean,
+        checkNow: () -> Unit, setMode: (ThemeMode) -> Unit
+    ) {
         var destination by rememberSaveable { mutableStateOf(Destination.Home) }
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 720.dp
@@ -143,7 +148,7 @@ class MainActivity : ComponentActivity() {
                                 Destination.Ecus -> Ecus()
                                 Destination.Diagnostics -> Diagnostics(state)
                                 Destination.Logs -> Logs(state)
-                                Destination.More -> More(state, mode, setMode)
+                                Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode)
                             }
                         }
                     }
@@ -297,8 +302,19 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun More(state: LoggerState, mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
+    private fun More(
+        state: LoggerState, mode: ThemeMode, installedVersion: String, checking: Boolean,
+        checkNow: () -> Unit, setMode: (ThemeMode) -> Unit
+    ) {
         Page("Mais", "Configurações e definição de módulos") {
+            item {
+                Panel("Atualizações") {
+                    Text("Versão instalada $installedVersion")
+                    OutlinedButton(onClick = checkNow, enabled = !checking) {
+                        Text(if (checking) "Verificando…" else "Verificar atualizações")
+                    }
+                }
+            }
             item {
                 Panel("Aparência") {
                     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {

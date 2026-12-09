@@ -1,4 +1,4 @@
-# REN LOGGER 0.4.0
+# REN LOGGER
 
 Aplicativo Android para investigação OBD2 e organização de bases DDT. A interface segue a identidade do REN LOGGER com Material 3, tema escuro padrão e opções de tema claro e Android. A navegação usa barra inferior em telas compactas e barra lateral quando há pelo menos 720 dp disponíveis.
 
@@ -35,6 +35,14 @@ O app adapta a disposição ao Material 3 e usa as posições originais para ord
 - **ECUs Renault** — a aba ECUs importa o catálogo do ECU.zip e permite pesquisar e selecionar módulos manualmente. As seções Testes e Resets permitem consulta offline. Varredura, identificação da EMS312X, aquisição multimódulos, aquisição proprietária contínua, confirmação automática de compatibilidade e suporte a operações autenticadas de oficina ainda estão pendentes.
 - **Outros itens do escopo** — BLE, motor CLIP, procedimentos de manutenção, reprodução temporal completa, gerenciamento de perfis e adaptação integral dos protótipos de design ainda estão pendentes.
 - A navegação foi implementada em Compose com estado salvo. A adoção de Jetpack Navigation continua pendente.
+
+## Atualizações
+
+Ao abrir o app, o REN LOGGER verifica a versão estável mais recente no GitHub Releases. Se houver uma versão nova, toque em **Ver novidades** para comparar as versões, ler o changelog e baixar o APK pelo navegador. O Android solicita a confirmação da instalação. Você também pode verificar em **Mais → Atualizações**.
+
+### Publicação de uma versão
+
+Configure os segredos `REN_KEYSTORE_BASE64`, `REN_KEYSTORE_PASSWORD`, `REN_KEY_ALIAS` e `REN_KEY_PASSWORD` em **Settings → Secrets and variables → Actions**. Use a mesma chave de assinatura nas versões distribuídas para que o Android possa atualizar a instalação existente. Aumente o `versionCode` e ajuste o `versionName` em `app/build.gradle.kts`. Publique uma tag correspondente, como `v0.5.0`, para que o GitHub Actions execute os testes, gere e assine o APK e publique a versão com notas. Ajuste o changelog na página da release se desejar.
 
 ## Compilação
 
