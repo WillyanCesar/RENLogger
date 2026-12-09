@@ -25,7 +25,7 @@ internal class DdtNoResponse : IllegalStateException("Nenhuma resposta da ECU")
 internal class DdtResponseMismatch(message: String) : IllegalStateException(message)
 
 internal suspend fun readDdtResponse(link: ElmLink, target: DdtCanTarget, request: DdtRead): String {
-    require(request.requestHex.matches(Regex("(21[0-9A-F]{2}|22[0-9A-F]{4})"))) {
+    require(faultRead(request.requestHex) == request || request.requestHex.matches(Regex("(21[0-9A-F]{2}|22[0-9A-F]{4})"))) {
         "A requisição não pertence ao conjunto de leituras DDT"
     }
     suspend fun adapter(command: String) {

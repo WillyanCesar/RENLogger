@@ -5,7 +5,8 @@ import java.time.Instant
 
 internal data class SessionReview(
     val count: Long, val source: String, val markers: List<String>, val tail: List<Sample>,
-    val durationMs: Long, val statistics: Map<Int, SignalStatistics>
+    val durationMs: Long, val statistics: Map<Int, SignalStatistics>,
+    val ddtCounts: Map<String, Long> = emptyMap()
 )
 
 internal data class SignalStatistics(val valid: Long, val invalid: Long, val minimum: Double?,
@@ -44,10 +45,20 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
     val statistics = mutableMapOf<Int, SignalAccumulator>()
     val markers = ArrayDeque<String>()
     val tail = ArrayDeque<Sample>()
+    val ddtCounts = mutableMapOf<String, Long>()
     val byPid = signals.associateBy { it.pid }
     while (true) {
         val row = readCsvRecord(reader) ?: break
         require(row.size == header.size) { "Registro CSV inválido" }
+        if (row[2].startsWith("DDT ")) {
+            val elapsed = row[1].toLong()
+            if (start == null) start = elapsed
+            end = elapsed
+            val key = row[2] + " · " + row[3].substringAfter('|').replace("|", " · ")
+            ddtCounts[key] = (ddtCounts[key] ?: 0L) + 1
+            count++
+            continue
+        }
         val signal = byPid[row[3].toIntOrNull(16)] ?: continue
         val utc = Instant.parse(row[0])
         val elapsed = row[1].toLong()
@@ -66,7 +77,7 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
         count++
     }
     return SessionReview(count, source, markers.toList(), tail.toList(),
-        (end - (start ?: end)).coerceAtLeast(0), statistics.mapValues { it.value.result() })
+        (end - (start ?: end)).coerceAtLeast(0), statistics.mapValues { it.value.result() }, ddtCounts)
 }
 
 private fun readCsvRecord(reader: BufferedReader): List<String>? {

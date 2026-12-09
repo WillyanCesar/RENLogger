@@ -29,6 +29,9 @@ internal data class LoggerState(
     val freezeStatus: String = "",
     val recordingStartedAt: Long? = null,
     val phase: String = "",
+    val scans: List<EcuScanResult> = emptyList(),
+    val watches: List<Watch> = emptyList(),
+    val live: Map<String, LiveValue> = emptyMap(),
     val markerQueued: Boolean = false
 )
 
@@ -89,6 +92,7 @@ internal class LoggerModel(private val app: Application) {
                     check(profile.isNotEmpty()) { "O módulo não anunciou PIDs deste perfil" }
                     val start = SystemClock.elapsedRealtime()
                     mutable.update { current -> current.copy(status = "Monitorando · $adapter") }
+                    var cursor = 0
                     while (isActive) {
                         for (signal in profile) {
                             val sample = obd.sample(signal) { SystemClock.elapsedRealtime() - start }
@@ -121,7 +125,25 @@ internal class LoggerModel(private val app: Application) {
                                     freezeStatus = error?.message.orEmpty()
                                 ) }
                             }
-                            runDdtJob(it)
+                            if (ddtJob != null) runDdtJob(it)
+                            else {
+                                val groups = watchGroups(state.value.watches)
+                                if (groups.isNotEmpty()) {
+                                    cursor %= groups.size
+                                    val group = groups[cursor++]
+                                    val recordingAt = state.value.recordingStartedAt
+                                    val values = pollGroup(group) { address, request -> readDdtResponse(it, address, request) }
+                                    val elapsed = SystemClock.elapsedRealtime() - start
+                                    val current = state.value
+                                    val active = group.filter { watch -> current.watches.any { w -> w === watch } }
+                                    mutable.update { old -> old.copy(live = old.live + active.associate { watch ->
+                                        watch.id to values.getValue(watch.id)
+                                    }) }
+                                    if (recordingAt != null && recordingAt == current.recordingStartedAt && active.isNotEmpty()) {
+                                        writeRows(active.map { watch -> values.getValue(watch.id).csv(watch, elapsed, current.phase) })
+                                    }
+                                }
+                            }
                             delay(40)
                         }
                     }
@@ -136,6 +158,7 @@ internal class LoggerModel(private val app: Application) {
                 ddtJob?.result?.completeExceptionally(IllegalStateException("Sessão encerrada"))
                 ddtJob = null
                 finishRecording()
+                clearRenault()
                 job = null
                 mutable.update { it.copy(status = status, running = false, markerQueued = false, freezeStatus = "") }
             }
@@ -178,6 +201,27 @@ internal class LoggerModel(private val app: Application) {
         query.result.complete(response)
     }
 
+
+    fun clearRenault() {
+        mutable.update { it.copy(scans = emptyList(), watches = emptyList(), live = emptyMap()) }
+    }
+
+    fun acceptScan(result: EcuScanResult) {
+        mutable.update { old ->
+            val target = result.target.target
+            val retained = old.watches.filter { it.ecu.target != target || it.ecu.module in result.matches }
+            old.copy(scans = old.scans.filterNot { it.target.target == target } + result,
+                watches = retained, live = old.live.filterKeys { id -> retained.any { it.id == id } })
+        }
+    }
+
+    fun toggleWatch(watch: Watch) {
+        val old = state.value
+        if (old.recording || old.scans.none { it.target.target == watch.ecu.target && watch.ecu.module in it.matches }) return
+        val next = if (old.watches.any { it.id == watch.id }) old.watches.filterNot { it.id == watch.id }
+            else old.watches + watch
+        mutable.update { it.copy(watches = next, live = it.live - watch.id) }
+    }
 
     fun disconnect() { job?.cancel() }
     fun readFaults() { faultsRequested = true }
@@ -227,7 +271,11 @@ internal class LoggerModel(private val app: Application) {
             sample.value?.toString().orEmpty(), sample.signal.definition.unit, sample.quality,
             state.value.phase, event.orEmpty(), sample.raw).joinToString(",") { csvField(it) }
         // Serialização com as ações de iniciar/finalizar, sem manter descritor aberto.
-        runCatching { staging.appendText(row + "\r\n"); rows++ }.onFailure {
+        writeRows(listOf(row))
+    }
+
+    private fun writeRows(batch: List<String>) {
+        runCatching { staging.appendText(batch.joinToString("") { it + "\r\n" }); rows += batch.size }.onFailure {
             finishRecording()
             report(it)
         }

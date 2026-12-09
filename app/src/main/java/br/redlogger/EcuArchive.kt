@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -120,7 +122,7 @@ private fun importArchive(context: Context, uri: Uri, destination: File): List<C
 }
 
 @Composable
-internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTarget, DdtRead) -> String) {
+internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: Boolean, readIdentity: suspend (DdtCanTarget, DdtRead) -> String) {
     val context = LocalContext.current
     val archiveFile = remember(context) { File(context.filesDir, "ecu-catalog.zip") }
     val archive = remember(archiveFile) { EcuArchive(archiveFile) }
@@ -146,9 +148,10 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
     val scanning = scanTask != null
     var scanLabel by remember { mutableStateOf<String?>(null) }
     var scanStatus by remember { mutableStateOf<String?>(null) }
+    var scanProgress by remember { mutableIntStateOf(0) }
     var scanCount by remember { mutableIntStateOf(0) }
     var skippedDefinitions by remember { mutableIntStateOf(0) }
-    var scanResults by remember { mutableStateOf(emptyList<EcuScanResult>()) }
+    val scanResults = state.scans
     var showResults by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var candidates by remember { mutableStateOf<Set<String>?>(null) }
@@ -190,7 +193,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                     modules = withContext(Dispatchers.IO) { importArchive(context, uri, archiveFile) }
                     selected = null
                     group = null
-                    scanResults = emptyList()
+                    model.clearRenault()
                     scanLabel = null
                     scanStatus = null
                     scanCount = 0
@@ -215,10 +218,11 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
         if (scanning || busy || !canScan || modules.isEmpty()) return
         val scopeModules = catalog.filter { category == null || it.category == category }
         scanLabel = category ?: "Todos os módulos"
+        scanProgress = 0
         scanStatus = "Preparando endereços do catálogo…"
         scanCount = 0
         skippedDefinitions = 0
-        scanResults = emptyList()
+        if (category == null) model.clearRenault()
         candidates = null
         scanTask = scope.launch {
             try {
@@ -229,11 +233,12 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                     scanStatus = "Nenhum endereço CAN compatível nesta seleção."
                     return@launch
                 }
-                val results = ArrayList<EcuScanResult>(targets.size)
+                var completed = 0
                 for (target in targets) {
                     scanStatus = "Consultando CAN ${target.target.tx} → ${target.target.rx}"
-                    results += scanEcu(target, readIdentity)
-                    scanResults = results.toList()
+                    model.acceptScan(scanEcu(target, readIdentity))
+                    completed++
+                    scanProgress = completed
                 }
                 scanStatus = "Varredura concluída"
             } catch (cancelled: CancellationException) {
@@ -256,7 +261,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
             Text("Módulos eletrônicos", style = MaterialTheme.typography.headlineSmall)
             Text("Catálogo • ${catalog.size} entradas", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
-                enabled = !busy && !scanning) {
+                enabled = !busy && !scanning && !state.recording) {
                 Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -288,7 +293,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                     Text("Somente leitura • CAN de 11 bits", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (scanning) {
                         if (scanCount == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(progress = { scanResults.size.toFloat() / scanCount }, modifier = Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { scanProgress.toFloat() / scanCount }, modifier = Modifier.fillMaxWidth())
                         OutlinedButton(onClick = { scanTask?.cancel() }) { Text("Cancelar varredura") }
                     } else {
                         Button(enabled = canScan && !busy && modules.isNotEmpty(), onClick = { scan(null) }) {
@@ -305,9 +310,9 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     scanLabel?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
                     scanStatus?.let { Text(it) }
-                    if (scanCount > 0) Text("${scanResults.size} de $scanCount endereços consultados")
+                    if (scanCount > 0) Text("$scanProgress de $scanCount endereços consultados")
                     if (skippedDefinitions > 0) Text("$skippedDefinitions definições sem endereço compatível ou sem arquivo.")
-                    if (scanResults.isNotEmpty()) TextButton(onClick = { showResults = true }) { Text("Ver resultados") }
+                    if (scanResults.isNotEmpty() && !scanning) TextButton(onClick = { showResults = true }) { Text("Ver resultados") }
                 }
             }
         }
@@ -326,7 +331,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                     }
                 }
                 if (open) items(entries, key = { it.filename }) { entry ->
-                OutlinedCard(onClick = { selected = entry }, enabled = !busy && entry.available,
+                OutlinedCard(onClick = { selected = entry }, enabled = !busy && !scanning && (entry.available || entry.filename in matchedFiles),
                     modifier = Modifier.fillMaxWidth()) {
                     ListItem(
                         leadingContent = {
@@ -343,7 +348,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                                 Text(entry.group, color = MaterialTheme.colorScheme.secondary)
                                 val addressing = listOf(entry.protocol, entry.address).filter(String::isNotBlank).joinToString(" • ")
                                 if (addressing.isNotBlank()) TechnicalText(addressing)
-                                if (!entry.available) {
+                                if (!entry.available && entry.filename !in matchedFiles) {
                                     val reason = if (!entry.hasDefinition) "Sem arquivo de definição" else "Sem arquivo de layout"
                                     Text("Indisponível · $reason", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 } else if (entry.filename in matchedFiles) {
@@ -387,12 +392,13 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                                         TechnicalText("Diag ${it.diagnosticVersion} · ${it.supplier} · SW ${it.software} · ${it.version}")
                                     }
                                     if (result.matches.isNotEmpty()) TextButton(onClick = {
+                                        if (result.matches.size == 1) selected = result.matches.single()
                                         group = null
                                         favoritesOnly = false
                                         query = ""
                                         candidates = result.matches.map { it.filename }.toSet()
                                         showResults = false
-                                    }) { Text("Ver definições encontradas") }
+                                    }) { Text(if (result.matches.size == 1) "Abrir módulo" else "Escolher definição") }
                                 }
                             }
                         )
@@ -405,17 +411,21 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
     }
 
     selected?.let { entry ->
+        val target = scanResults.singleOrNull { result -> result.matches.any { it.filename == entry.filename } }?.target?.target
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text(entry.name) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(if (entry.filename in matchedFiles) "Identificação correspondente à varredura" else "Selecionado manualmente • presença ainda não verificada")
-                    for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
+                    if (target != null) {
+                        ModuleDiagnostics(entry, target, archive, model, state)
+                    }
+                    if (entry.hasLayout) for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
                         key(section) {
                             DdtLayoutExplorer(
                                 key = entry.filename + ".layout",
-                                definition = DdtEntry(entry.filename, entry.group, ecu = entry.name),
+                                definition = DdtEntry(entry.filename, entry.group, ecu = entry.name, protocol = entry.protocol, tx = target?.tx, rx = target?.rx),
                                 open = { layout, _ ->
                                     withContext(Dispatchers.IO) {
                                         val definition = Json.parseToJsonElement(archive.entry(entry.filename)).jsonObject
@@ -423,8 +433,8 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTar
                                         DdtWorkspace(parseDdtLayout(screens), DdtReader(definition))
                                     }
                                 },
-                                connected = false,
-                                readLive = { _, _ -> error("Catálogo em modo offline") },
+                                connected = canScan && target != null,
+                                readLive = readIdentity,
                                 section = section
                             )
                         }

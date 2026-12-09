@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
     private fun Ecus(state: LoggerState) {
         EcuCatalogScreen(
             canScan = state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
-            readIdentity = model::readDdt
+            readIdentity = model::readDdt, model = model, state = state
         )
     }
 
@@ -239,7 +239,20 @@ class MainActivity : ComponentActivity() {
     private fun Diagnostics(state: LoggerState) {
         val latest = state.samples.associateBy { it.signal }
         val monitoring = state.status.startsWith("Monitorando")
-        Page("Diagnóstico", "Investigação P0420") {
+        Page("Diagnóstico", "Renault e OBD-II") {
+            item {
+                Panel("Parâmetros Renault") {
+                    if (state.watches.isEmpty()) Text("Em ECUs, faça a varredura e selecione parâmetros nos módulos encontrados.")
+                    else Text(if (state.recording) "Gravando junto com OBD-II" else "Use Logs para gravar os parâmetros selecionados.")
+                    state.watches.forEach { watch ->
+                        val value = state.live[watch.id]
+                        Text(watch.source, style = MaterialTheme.typography.labelMedium)
+                        Text(watch.field)
+                        TechnicalText(value?.value?.let { "$it ${value.unit}" } ?: value?.quality ?: "Aguardando leitura")
+                        if (!state.recording) TextButton(onClick = { model.toggleWatch(watch) }) { Text("Remover") }
+                    }
+                }
+            }
             if (!monitoring && state.samples.isEmpty()) item { Text("Conecte um scanner ou inicie a simulação em Início.") }
             if (monitoring || latest.isNotEmpty()) {
                 item {
@@ -299,6 +312,9 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { model.markPhase(phase) }, enabled = !state.markerQueued) { Text(phase) }
                         }
                     } else {
+                        if (state.watches.isNotEmpty()) {
+                            Text("${state.watches.size} parâmetros DDT em ${state.watches.map { it.ecu.target }.distinct().size} módulos junto com OBD-II")
+                        }
                         Button(onClick = model::startRecording, enabled = state.status.startsWith("Monitorando")) {
                             Text("Gravar sessão")
                         }
@@ -314,6 +330,7 @@ class MainActivity : ComponentActivity() {
                         val review = state.review
                         if (review == null) Text("Lendo sessão…") else {
                             Text("${review.source} · ${review.count} amostras")
+                            review.ddtCounts.forEach { (name, count) -> Text("$name · $count amostras") }
                             OxygenChart(review.tail)
                             review.markers.forEach { Text(it) }
                             SessionStatistics(review, baseline?.takeUnless { it.first.id == session.id })

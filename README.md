@@ -10,7 +10,7 @@ Aplicativo Android para investigação OBD2 e organização de bases DDT. A inte
 4. Em **Logs**, inicie uma gravação, marque uma fase e encerre. Abra **Analisar sessão** para ver a contagem, os marcadores e as sondas no trecho final. Em **Ver estatísticas da sessão**, confira a contagem de amostras válidas e indisponíveis e o mínimo, a média e o máximo da sessão inteira. Marque **Usar como referência** e abra outra sessão para comparar as médias. Exporte o registro como CSV ou ZIP.
 5. Em **Mais**, importe os JSON e layouts DDT originais. As definições ficam disponíveis após reabrir o app. Arquivos com conteúdo idêntico são deduplicados. Abra **Examinar leituras DDT**, selecione uma leitura e cole os bytes hexadecimais da resposta já remontada, com o SID positivo e o identificador. O explorador trabalha offline com leituras fixas 21 e 22 e informa quando um campo não pode ser interpretado.
 
-O CSV contém UTC, tempo monotônico, origem, PID, valor, unidade, qualidade, fase, marcador e resposta textual ELM. Cada linha corresponde a uma consulta. Campos vazios representam leituras indisponíveis. O ZIP contém o CSV sem transformação. A atualização também preserva o último CSV da versão 0.1.0.
+O CSV contém UTC, tempo monotônico, origem, PID, valor, unidade, qualidade, fase, marcador e resposta textual ELM. Cada linha corresponde a um parâmetro amostrado. Campos vazios representam leituras indisponíveis. O ZIP contém o CSV sem transformação. A atualização também preserva o último CSV da versão 0.1.0.
 
 ## Telas DDT importadas
 
@@ -35,10 +35,21 @@ A aba **ECUs** agrupa as entradas por categoria. Toque no cabeçalho para ver as
 
 Com o ECU.zip importado, o scanner Bluetooth conectado e a gravação parada, toque em **Varrer todos os módulos** ou selecione um grupo e use **Varrer categoria selecionada**. O app consulta apenas os endereços físicos CAN de 11 bits compatíveis encontrados nas definições e mostra os resultados e o total de entradas que ficaram fora da varredura. A identificação usa leituras Renault R2 e UDS, sem executar operações de escrita. Definições com o mesmo endereço físico compartilham a consulta. Se houver mais de uma correspondência exata, o usuário escolhe a definição.
 
+## Diagnóstico Renault por módulo
+
+1. Conecte o Bluetooth SPP em **Início** e importe o ECU.zip em **ECUs**. Com a gravação parada, faça a varredura e abra **Ver resultados**. Use **Abrir módulo** ou, se houver várias correspondências exatas, **Escolher definição**. Confira o nome e o par CAN TX/RX.
+2. Em **Abrir telas DDT**, selecione uma leitura fixa 21 ou 22 e toque em **Consultar scanner**. Sem correspondência de identificação, o catálogo mantém a consulta offline.
+3. Em **Parâmetros e falhas**, pesquise pelo campo, nome ou código da requisição e marque os parâmetros desejados. Repita em outros módulos. **Diagnóstico** mostra a seleção ao vivo. Remova um parâmetro para interromper sua coleta. Desconectar, trocar o catálogo ou iniciar uma nova varredura completa limpa a seleção.
+4. Em **Logs**, inicie a gravação. A seleção fica fixa durante a gravação. Cada ciclo alterna um PID OBD-II com uma requisição DDT e percorre os grupos em sequência. Campos da mesma requisição e endereço compartilham a resposta. A taxa por sinal depende do adaptador e da quantidade de grupos.
+5. Encerre a gravação e abra a sessão para ver as contagens. No CSV ou ZIP, as linhas DDT têm origem com TX/RX e módulo. A coluna pid traz arquivo, código da requisição, nome e campo separados por barras verticais. Cada campo gera uma linha com valor, unidade, qualidade, fase e resposta hexadecimal normalizada. As estatísticas numéricas existentes continuam específicas de OBD-II.
+6. Com a gravação parada, use **Ler falhas do módulo** em **Parâmetros e falhas**. O app usa a máscara declarada em 19 02 ou a leitura legada 17 FF 00. Exibe código, nome quando disponível e status. Os indicadores UDS consideram a máscara suportada na resposta. Um erro de comunicação ou uma lista truncada não significa ausência de falhas.
+
+A operação depende de CAN de 11 bits a 500 kbit/s, comunicação OBD-II inicial e identificação correspondente à base. Não há envio de comandos de apagamento ou escrita. Para validar em veículo, compare TX/RX, valores e falhas com uma ferramenta de referência e confira no CSV amostras intercaladas de pelo menos duas ECUs.
+
 ## Validação restante
 
 - **Sandero 2019 e Vgate iCar Pro 2S** — confirmar transporte da unidade física, inicialização, leitura do quadro congelado, identificação da origem das sondas, taxa efetiva por sinal e gravação com a tela bloqueada.
-- **ECUs Renault** — a aba ECUs importa o catálogo do ECU.zip e permite pesquisar, selecionar e favoritar módulos manualmente. As seções Testes e Resets permitem consulta offline. A tela de resets agrupa os procedimentos por categoria e permite buscar pelo nome da ação. Validação física da varredura CAN, aquisição multimódulos, aquisição proprietária contínua, confirmação automática de compatibilidade e suporte a operações autenticadas de oficina ainda estão pendentes.
+- **ECUs Renault** — a aba ECUs importa o catálogo do ECU.zip e permite pesquisar, selecionar e favoritar módulos manualmente. As seções Testes e Resets permitem consulta offline. A tela de resets agrupa os procedimentos por categoria e permite buscar pelo nome da ação. Validação física da varredura CAN, da aquisição contínua multimódulo e dos DTCs por ECU ainda é necessária. Operações autenticadas de oficina permanecem fora do fluxo de leitura.
 - **Outros itens do escopo** — BLE, motor CLIP, procedimentos de manutenção, reprodução temporal completa, gerenciamento de perfis e adaptação integral dos protótipos de design ainda estão pendentes.
 - A navegação foi implementada em Compose com estado salvo. A adoção de Jetpack Navigation continua pendente.
 
