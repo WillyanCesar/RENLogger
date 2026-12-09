@@ -21,6 +21,8 @@ internal data class DdtCanTarget(val tx: String, val rx: String) {
 private fun validId(value: String) = value.matches(Regex("[0-7][0-9A-F]{2}"))
 
 internal class DdtTransportFailure(message: String) : IllegalStateException(message)
+internal class DdtNoResponse : IllegalStateException("Nenhuma resposta da ECU")
+internal class DdtResponseMismatch(message: String) : IllegalStateException(message)
 
 internal suspend fun readDdtResponse(link: ElmLink, target: DdtCanTarget, request: DdtRead): String {
     require(request.requestHex.matches(Regex("(21[0-9A-F]{2}|22[0-9A-F]{4})"))) {
@@ -47,8 +49,9 @@ internal suspend fun readDdtResponse(link: ElmLink, target: DdtCanTarget, reques
             adapter("ATCRA7E8")
         }
     }
+    if (response.trim().equals("NO DATA", ignoreCase = true)) throw DdtNoResponse()
     val bytes = payload(response, request.prefix)
-        ?: error("Resposta DDT ausente ou incompatível · ${response.trim().take(120)}")
+        ?: throw DdtResponseMismatch("Resposta DDT ausente ou incompatível · ${response.trim().take(120)}")
     return (request.prefix + bytes).joinToString("") { hex(it) }
 }
 

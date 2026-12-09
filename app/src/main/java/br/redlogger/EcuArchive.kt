@@ -33,6 +33,12 @@ internal data class CatalogModule(
     val protocol: String, val address: String
 )
 
+private data class InjectionScanResult(
+    val message: String,
+    val identity: RenaultIdentity? = null,
+    val definitions: List<CatalogModule> = emptyList()
+)
+
 internal class EcuArchive(private val file: File) {
     fun modules(): List<CatalogModule> = ZipFile(file).use { zip ->
         val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
@@ -43,6 +49,11 @@ internal class EcuArchive(private val file: File) {
             CatalogModule(name, field("ecuname").ifBlank { name.removeSuffix(".json") },
                 field("group").ifBlank { "Outros" }, field("protocol"), field("address"))
         }.sortedBy { it.name.lowercase() }.also { require(it.isNotEmpty()) { "Catálogo vazio" } }
+    }
+
+    fun injectionMatches(identity: RenaultIdentity): List<String> = ZipFile(file).use { zip ->
+        val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
+        matchInjectionDefinitions(index, identity).filter { zip.getEntry(it) != null }
     }
 
     fun entry(name: String): String = ZipFile(file).use { it.readEntry(name) }
@@ -80,7 +91,7 @@ private fun importArchive(context: Context, uri: Uri, destination: File): List<C
 }
 
 @Composable
-internal fun EcuCatalogScreen() {
+internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> String) {
     val context = LocalContext.current
     val archiveFile = remember(context) { File(context.filesDir, "ecu-catalog.zip") }
     val archive = remember(archiveFile) { EcuArchive(archiveFile) }
@@ -102,10 +113,21 @@ internal fun EcuCatalogScreen() {
     var query by remember { mutableStateOf("") }
     var group by remember { mutableStateOf<String?>(null) }
     var groupMenu by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var scan by remember { mutableStateOf<InjectionScanResult?>(null) }
+    var candidates by remember { mutableStateOf<Set<String>?>(null) }
+    val scanAllowed by rememberUpdatedState(canScan)
+    LaunchedEffect(canScan) {
+        if (!canScan) {
+            scan = null
+            candidates = null
+        }
+    }
     val groups = remember(modules) { modules.map { it.group }.distinct().sorted() }
-    val visible = remember(modules, query, group, favoritesOnly, favorites) {
+    val visible = remember(modules, query, group, favoritesOnly, favorites, candidates) {
         modules.filter { entry ->
-            (!favoritesOnly || entry.filename in favorites) &&
+            (candidates?.contains(entry.filename) != false) &&
+                (!favoritesOnly || entry.filename in favorites) &&
                 (group == null || entry.group == group) &&
                 listOf(entry.name, entry.filename, entry.group, entry.address, entry.protocol)
                     .any { it.contains(query.trim(), ignoreCase = true) }
@@ -132,6 +154,8 @@ internal fun EcuCatalogScreen() {
                     modules = withContext(Dispatchers.IO) { importArchive(context, uri, archiveFile) }
                     selected = null
                     group = null
+                    scan = null
+                    candidates = null
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
@@ -151,13 +175,74 @@ internal fun EcuCatalogScreen() {
             Text("Módulos eletrônicos", style = MaterialTheme.typography.headlineSmall)
             Text("Seleção manual • ${modules.size} definições", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
-                enabled = !busy) {
+                enabled = !busy && !scanning) {
                 Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         if (modules.isNotEmpty()) {
+            item {
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+                        Text("Identificação CAN", style = MaterialTheme.typography.titleMedium)
+                        Text("Módulo de injeção Renault • somente leitura", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(enabled = canScan && !busy && !scanning, onClick = {
+                            scanning = true
+                            scan = null
+                            candidates = null
+                            scope.launch {
+                                try {
+                                    val identity = parseRenaultR2(readIdentity())
+                                    val result = if (identity == null) {
+                                        InjectionScanResult("Identificação inconclusiva")
+                                    } else {
+                                        val matches = withContext(Dispatchers.IO) { archive.injectionMatches(identity) }
+                                        val matchingFiles = matches.toSet()
+                                        val definitions = modules.filter { it.filename in matchingFiles }
+                                        val message = when (definitions.size) {
+                                            0 -> "A ECU respondeu, mas não há correspondência exata no catálogo"
+                                            1 -> "Correspondência exata no catálogo"
+                                            else -> "${definitions.size} definições coincidem. Selecione manualmente."
+                                        }
+                                        InjectionScanResult(message, identity, definitions)
+                                    }
+                                    if (scanAllowed) scan = result
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: DdtNoResponse) {
+                                    if (scanAllowed) scan = InjectionScanResult("Sem resposta à leitura de identificação")
+                                } catch (_: DdtResponseMismatch) {
+                                    if (scanAllowed) scan = InjectionScanResult("Resposta ausente ou incompatível com a identificação Renault R2")
+                                } catch (failure: Exception) {
+                                    if (scanAllowed) scan = InjectionScanResult(failure.message ?: "Falha ao consultar o módulo")
+                                } finally {
+                                    scanning = false
+                                }
+                            }
+                        }) { Text(if (scanning) "Consultando…" else "Identificar injeção") }
+                        if (!canScan && !scanning) Text("Conecte o scanner Bluetooth e encerre a gravação para consultar.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (canScan) scan?.let { result ->
+                            Text(result.message, style = MaterialTheme.typography.titleSmall)
+                            result.identity?.let {
+                                TechnicalText("Diag ${it.diagnosticVersion} · Fornecedor ${it.supplier} · SW ${it.software} · Versão ${it.version}")
+                            }
+                            if (result.definitions.size == 1) {
+                                val match = result.definitions.single()
+                                TextButton(onClick = { selected = match }) { Text("Abrir ${match.name}") }
+                            } else if (result.definitions.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    group = null
+                                    favoritesOnly = false
+                                    query = ""
+                                    candidates = result.definitions.map { it.filename }.toSet()
+                                }) { Text("Filtrar candidatos") }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
                     label = { Text("Nome, endereço ou protocolo") },
@@ -171,6 +256,7 @@ internal fun EcuCatalogScreen() {
                         }
                     }
                 }
+                if (candidates != null) TextButton(onClick = { candidates = null }) { Text("Limpar candidatos da varredura") }
                 FilterChip(favoritesOnly, { favoritesOnly = !favoritesOnly }, label = { Text("Favoritos") })
                 if (visible.isEmpty()) Text(if (favoritesOnly && favorites.isEmpty())
                     "Marque um módulo com a estrela para encontrá-lo aqui."

@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
                             when (destination) {
                                 Destination.Home -> Home(state, { destination = Destination.Diagnostics },
                                     { destination = Destination.Logs })
-                                Destination.Ecus -> Ecus()
+                                Destination.Ecus -> Ecus(state)
                                 Destination.Diagnostics -> Diagnostics(state)
                                 Destination.Logs -> Logs(state)
                                 Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode)
@@ -196,7 +196,12 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Ecus() { EcuCatalogScreen() }
+    private fun Ecus(state: LoggerState) {
+        EcuCatalogScreen(
+            canScan = state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
+            readIdentity = { model.readDdt(injectionCanTarget, renaultR2Read) }
+        )
+    }
 
     @Composable
     private fun Diagnostics(state: LoggerState) {
