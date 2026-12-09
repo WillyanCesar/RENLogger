@@ -56,7 +56,7 @@ internal class LoggerModel(private val app: Application) {
 
     fun start(device: BluetoothDevice?) {
         if (job != null) return
-        val source = if (device == null) "Simula��o" else "Bluetooth SPP � CAN 11 bits / 500 kbit/s"
+        val source = if (device == null) "Simulação" else "Bluetooth SPP · CAN 11 bits / 500 kbit/s"
         faultsRequested = false
         freezeRequested = false
         marker = null
@@ -74,9 +74,9 @@ internal class LoggerModel(private val app: Application) {
                     val adapter = obd.setup()
                     val supported = obd.discover()
                     val profile = signals.filter { signal -> signal.pid in supported }
-                    check(profile.isNotEmpty()) { "O m�dulo n�o anunciou PIDs deste perfil" }
+                    check(profile.isNotEmpty()) { "O módulo não anunciou PIDs deste perfil" }
                     val start = SystemClock.elapsedRealtime()
-                    mutable.update { current -> current.copy(status = "Monitorando � $adapter") }
+                    mutable.update { current -> current.copy(status = "Monitorando · $adapter") }
                     while (isActive) {
                         for (signal in profile) {
                             val sample = obd.sample(signal) { SystemClock.elapsedRealtime() - start }
@@ -119,9 +119,9 @@ internal class LoggerModel(private val app: Application) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                status = error.message ?: "Falha na sess�o"
+                status = error.message ?: "Falha na sessão"
             } finally {
-                ddtJob?.result?.completeExceptionally(IllegalStateException("Sess�o encerrada"))
+                ddtJob?.result?.completeExceptionally(IllegalStateException("Sessão encerrada"))
                 ddtJob = null
                 finishRecording()
                 job = null
@@ -133,10 +133,10 @@ internal class LoggerModel(private val app: Application) {
 
     suspend fun readDdt(target: DdtCanTarget, request: DdtRead): String = withContext(Dispatchers.Main.immediate) {
         val current = state.value
-        check(current.status.startsWith("Monitorando") && current.source != "Simula��o") {
+        check(current.status.startsWith("Monitorando") && current.source != "Simulação") {
             "Conecte o adaptador Bluetooth para consultar a ECU"
         }
-        check(ddtJob == null && !current.recording) { "Encerre a grava��o ou aguarde a consulta em andamento" }
+        check(ddtJob == null && !current.recording) { "Encerre a gravação ou aguarde a consulta em andamento" }
         val query = DdtJob(target, request, CompletableDeferred())
         ddtJob = query
         try {
@@ -181,7 +181,7 @@ internal class LoggerModel(private val app: Application) {
             staging.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n")
             rows = 0
             mutable.update { it.copy(recording = true, recordingStartedAt = SystemClock.elapsedRealtime(), phase = "", message = "") }
-            if (state.value.source != "Simula��o") {
+            if (state.value.source != "Simulação") {
                 app.startForegroundService(Intent(app, RecordingService::class.java))
             }
         }.onFailure { recordingServiceFailed(it) }
@@ -199,7 +199,7 @@ internal class LoggerModel(private val app: Application) {
             if (rows > 0) archive.commit(staging) else staging.delete()
         }.onFailure { report(it) }
         mutable.update { it.copy(recording = false, markerQueued = false, recordingStartedAt = null, sessions = archive.list()) }
-        if (state.value.source != "Simula��o") app.stopService(Intent(app, RecordingService::class.java))
+        if (state.value.source != "Simulação") app.stopService(Intent(app, RecordingService::class.java))
     }
 
     private suspend fun append(sample: Sample, source: String, event: String?) {
@@ -207,7 +207,7 @@ internal class LoggerModel(private val app: Application) {
         val row = listOf(sample.utc.toString(), sample.elapsedMs.toString(), source, hex(sample.signal.pid),
             sample.value?.toString().orEmpty(), sample.signal.definition.unit, sample.quality,
             state.value.phase, event.orEmpty(), sample.raw).joinToString(",") { csvField(it) }
-        // Serializa��o com as a��es de iniciar/finalizar, sem manter descritor aberto.
+        // Serialização com as ações de iniciar/finalizar, sem manter descritor aberto.
         runCatching { staging.appendText(row + "\r\n"); rows++ }.onFailure {
             finishRecording()
             report(it)
@@ -229,7 +229,7 @@ internal class LoggerModel(private val app: Application) {
                 }
                 .onFailure { if (it is CancellationException) throw it else {
                     mutable.update { current -> if (current.reviewing == session.id) {
-                        current.copy(reviewing = null, message = it.message ?: "Falha ao ler sess�o")
+                        current.copy(reviewing = null, message = it.message ?: "Falha ao ler sessão")
                     } else current }
                 } }
         }
@@ -242,7 +242,7 @@ internal class LoggerModel(private val app: Application) {
                     requireNotNull(app.contentResolver.openOutputStream(uri, "wt"))
                         .use { archive.write(session.id, it, zipped) }
                 }
-                mutable.update { it.copy(message = "Sess�o exportada") }
+                mutable.update { it.copy(message = "Sessão exportada") }
             }.onFailure { if (it is CancellationException) throw it else report(it) }
         }
     }
@@ -254,7 +254,7 @@ internal class LoggerModel(private val app: Application) {
                 val resolver = app.contentResolver
                 uris.map { uri ->
                     val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Defini��o"
+                        null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Definição"
                     runCatching {
                         val bytes = requireNotNull(resolver.openInputStream(uri)).use { stream ->
                             val output = java.io.ByteArrayOutputStream()
@@ -269,7 +269,7 @@ internal class LoggerModel(private val app: Application) {
                         }
                         catalog.save(name, bytes.removePrefix("\uFEFF"))
                         null
-                    }.getOrElse { DdtEntry(name, "Falha de importa��o � ${it.message}") }
+                    }.getOrElse { DdtEntry(name, "Falha de importação · ${it.message}") }
                 }
             }
             }

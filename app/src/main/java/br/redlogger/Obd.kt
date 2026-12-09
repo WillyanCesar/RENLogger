@@ -12,7 +12,7 @@ internal data class Signal(val pid: Int, val name: String) {
 }
 
 internal val signals = listOf(
-    Signal(0x0C, "Rota��o"), Signal(0x14, "Sonda pr�"), Signal(0x15, "Sonda p�s"),
+    Signal(0x0C, "Rotação"), Signal(0x14, "Sonda pré"), Signal(0x15, "Sonda pós"),
     Signal(0x06, "STFT B1"), Signal(0x07, "LTFT B1"), Signal(0x05, "Arrefecimento"),
     Signal(0x0B, "MAP"), Signal(0x0D, "Velocidade"), Signal(0x52, "Etanol")
 )
@@ -29,7 +29,7 @@ internal interface ElmLink : AutoCloseable {
 internal class Obd(private val link: ElmLink) {
     suspend fun setup(): String {
         val reset = link.exchange("ATZ")
-        check(reset.isNotBlank()) { "Adaptador sem identifica��o" }
+        check(reset.isNotBlank()) { "Adaptador sem identificação" }
         for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATSH7E0", "ATCRA7E8")) {
             check(link.exchange(command).trim() == "OK") { "Adaptador recusou $command" }
         }
@@ -40,7 +40,7 @@ internal class Obd(private val link: ElmLink) {
         val supported = mutableSetOf<Int>()
         for (base in listOf(0, 32, 64)) {
             val mask = payload(link.exchange("01" + hex(base)), listOf(0x41, base))
-            check(mask?.size == 4) { "M�scara OBD2 indispon�vel para PID ${hex(base)}" }
+            check(mask?.size == 4) { "Máscara OBD2 indisponível para PID ${hex(base)}" }
             for (offset in 0..31) {
                 if (mask[offset / 8] and (0x80 shr (offset % 8)) != 0) supported.add(base + offset + 1)
             }
@@ -67,7 +67,7 @@ internal class Obd(private val link: ElmLink) {
 }
 
 internal fun decodeFaults(raw: String): List<String> {
-    val data = payload(raw, listOf(0x43)) ?: error("Resposta inv�lida ao modo 03")
+    val data = payload(raw, listOf(0x43)) ?: error("Resposta inválida ao modo 03")
     check(data.isNotEmpty() && data.size == 1 + 2 * data[0]) { "Lista de DTCs incompleta" }
     return data.drop(1).chunked(2).map { DtcDecoder.decode(it[0], it[1]) }
 }

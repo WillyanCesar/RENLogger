@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 
 class DdtLiveTest {
     private val target = DdtCanTarget("742", "762")
-    private val read = DdtRead("Tens�o", "22EF00", listOf(0x62, 0xEF, 0), 4, JsonObject(emptyMap()))
+    private val read = DdtRead("Tensão", "22EF00", listOf(0x62, 0xEF, 0), 4, JsonObject(emptyMap()))
 
     @Test fun usesTargetAndRestoresObdHeaders() = runBlocking {
         val link = FakeLink("62EF007B")

@@ -33,7 +33,7 @@ class RecordingService : Service() {
                 return START_NOT_STICKY
             }
             val notifications = getSystemService(NotificationManager::class.java)
-            notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Grava��o de telemetria",
+            notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Gravação de telemetria",
                 NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
@@ -41,10 +41,10 @@ class RecordingService : Service() {
                 PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.red_logger_mark)
-                .setContentTitle("RED Logger � grava��o ativa")
+                .setContentTitle("RED Logger · gravação ativa")
                 .setContentText("Coletando telemetria do adaptador Bluetooth")
                 .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "Encerrar sess�o", stop).build())
+                .addAction(Notification.Action.Builder(null, "Encerrar sessão", stop).build())
                 .setOngoing(true).setOnlyAlertOnce(true).build()
             startForeground(15, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             if (wakeLock == null) {

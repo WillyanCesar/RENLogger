@@ -18,7 +18,7 @@ internal class SessionArchive(private val directory: File, private val legacy: F
     }.sortedByDescending { it.updatedAt }
 
     fun commit(staging: File) {
-        check(directory.isDirectory || directory.mkdirs()) { "Pasta de sess�es indispon�vel" }
+        check(directory.isDirectory || directory.mkdirs()) { "Pasta de sessões indisponível" }
         java.nio.file.Files.move(staging.toPath(), File(directory, "sessao-${UUID.randomUUID()}.csv").toPath(),
             StandardCopyOption.ATOMIC_MOVE)
     }
@@ -26,7 +26,7 @@ internal class SessionArchive(private val directory: File, private val legacy: F
     fun review(id: String): SessionReview = resolve(id).bufferedReader().use(::readSessionReview)
 
     private fun resolve(id: String): File = if (id == legacy.name) legacy else {
-            require(id.matches(archiveName)) { "Sess�o inv�lida" }
+            require(id.matches(archiveName)) { "Sessão inválida" }
             File(directory, id)
         }
     fun write(id: String, output: OutputStream, zipped: Boolean) {

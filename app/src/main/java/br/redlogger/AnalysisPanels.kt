@@ -24,7 +24,7 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
     LaunchedEffect(key) {
         try { reader = open(key) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (e: Exception) { error = e.message ?: "Falha ao abrir a defini��o" }
+        catch (e: Exception) { error = e.message ?: "Falha ao abrir a definição" }
     }
     AlertDialog(onDismissRequest = { show = false },
         title = { Text(selected?.name ?: "Leituras DDT offline") },
@@ -32,7 +32,7 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
             val request = selected
             if (request != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                    TechnicalText("Requisi��o ${request.requestHex}")
+                    TechnicalText("Requisição ${request.requestHex}")
                     OutlinedTextField(value = input, onValueChange = { if (it.length <= 12000) input = it },
                         label = { Text("Resposta hexadecimal capturada") }, minLines = 2, maxLines = 3)
                     Button(onClick = {
@@ -44,16 +44,16 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
                     LazyColumn(Modifier.heightIn(max = 220.dp)) {
                         items(readings) { reading ->
                             Text(reading.name)
-                            TechnicalText(reading.value?.let { "$it ${reading.unit}".trimEnd() } ?: "Indispon�vel")
+                            TechnicalText(reading.value?.let { "$it ${reading.unit}".trimEnd() } ?: "Indisponível")
                             HorizontalDivider()
                         }
                     }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                    if (reader == null) Text(error ?: "Carregando defini��o.") else {
+                    if (reader == null) Text(error ?: "Carregando definição…") else {
                         OutlinedTextField(value = query, onValueChange = { query = it },
-                            label = { Text("Buscar por nome ou requisi��o") }, singleLine = true)
+                            label = { Text("Buscar por nome ou requisição") }, singleLine = true)
                         val choices = remember(reader, query) { reader?.reads.orEmpty().filter {
                             it.name.contains(query.trim(), true) || it.requestHex.contains(query.trim(), true)
                         } }
@@ -61,7 +61,7 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
                         LazyColumn(Modifier.heightIn(max = 280.dp)) {
                             items(choices) { read ->
                                 TextButton(onClick = { selected = read }) {
-                                    Text("${read.requestHex} � ${read.name}")
+                                    Text("${read.requestHex} · ${read.name}")
                                 }
                             }
                         }
@@ -76,13 +76,13 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
 @Composable
 internal fun SessionStatistics(review: SessionReview, baseline: Pair<SavedSession, SessionReview>?) {
     var detail by remember(review) { mutableStateOf(false) }
-    Text("Dura��o � ${review.durationMs / 1000} s")
+    Text("Duração · ${review.durationMs / 1000} s")
     if (baseline != null) {
-        Text("Refer�ncia � ${sessionDate.format(baseline.first.updatedAt)} � ${baseline.second.source}")
-        if (baseline.second.source != review.source) Text("As sess�es t�m origens diferentes.")
+        Text("Referência · ${sessionDate.format(baseline.first.updatedAt)} · ${baseline.second.source}")
+        if (baseline.second.source != review.source) Text("As sessões têm origens diferentes.")
     }
     TextButton(onClick = { detail = !detail }) {
-        Text(if (detail) "Ocultar estat�sticas" else "Ver estat�sticas da sess�o")
+        Text(if (detail) "Ocultar estatísticas" else "Ver estatísticas da sessão")
     }
     if (!detail) return
     for (signal in signals) {
@@ -90,20 +90,20 @@ internal fun SessionStatistics(review: SessionReview, baseline: Pair<SavedSessio
         val previous = baseline?.second?.statistics?.get(signal.pid)
         if (current == null && previous == null) continue
         HorizontalDivider()
-        Text("${signal.name} � ${signal.definition.unit}", style = MaterialTheme.typography.titleSmall)
+        Text("${signal.name} · ${signal.definition.unit}", style = MaterialTheme.typography.titleSmall)
         if (current != null) {
-            TechnicalText("M�n. ${formatted(current.minimum)}   M�d. ${formatted(current.average)}   M�x. ${formatted(current.maximum)}")
-            Text("${current.valid} v�lidas � ${current.invalid} indispon�veis")
-        } else Text("Sinal ausente nesta sess�o")
+            TechnicalText("Mín. ${formatted(current.minimum)}   Méd. ${formatted(current.average)}   Máx. ${formatted(current.maximum)}")
+            Text("${current.valid} válidas · ${current.invalid} indisponíveis")
+        } else Text("Sinal ausente nesta sessão")
         if (baseline != null) {
             val now = current?.average
             val before = previous?.average
             val delta = if (now != null && before != null) now - before else null
-            TechnicalText("M�dia ref. ${formatted(before)}   Dif. ${formatted(delta)}")
+            TechnicalText("Média ref. ${formatted(before)}   Dif. ${formatted(delta)}")
         }
     }
 }
 
 private fun formatted(value: Double?): String =
-    value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: "-"
+    value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: "—"
 

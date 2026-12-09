@@ -4,16 +4,16 @@ enum class DtcKind(val label: String) {
     STORED("Confirmado"),
     PENDING("Pendente"),
     PERMANENT("Permanente"),
-    MODULE("M�dulo"),
+    MODULE("Módulo"),
 }
 
 data class Dtc(
     val code: String,
     val kind: DtcKind,
     val ecuId: Int? = null,
-    /** Byte de status UDS (0x19) ou KWP, se dispon�vel. */
+    /** Byte de status UDS (0x19) ou KWP, se disponível. */
     val status: Int? = null,
-    /** Byte de tipo de falha UDS (3� byte do DTC). */
+    /** Byte de tipo de falha UDS (3º byte do DTC). */
     val failureType: Int? = null,
     var description: String? = null,
 ) {
@@ -27,7 +27,7 @@ data class Dtc(
                 if (s and 0x08 != 0) add("confirmado")
                 if (s and 0x80 != 0) add("MIL solicitada")
                 if (s and 0x10 != 0 && s and 0x20 == 0) add("teste incompleto desde limpeza")
-            }.joinToString(", ").ifEmpty { "inativo/hist�rico" }
+            }.joinToString(", ").ifEmpty { "inativo/histórico" }
         }
 }
 
@@ -44,9 +44,9 @@ object DtcDecoder {
 
     /** Converte "P0123" de volta para os 2 bytes. */
     fun encode(code: String): Pair<Int, Int> {
-        require(code.length == 5) { "DTC inv�lido: $code" }
+        require(code.length == 5) { "DTC inválido: $code" }
         val letter = LETTERS.indexOf(code[0].uppercaseChar())
-        require(letter >= 0) { "DTC inv�lido: $code" }
+        require(letter >= 0) { "DTC inválido: $code" }
         val a = (letter shl 6) or (code[1].digitToInt() shl 4) or code[2].digitToInt(16)
         val b = code.substring(3).toInt(16)
         return a to b
@@ -54,7 +54,7 @@ object DtcDecoder {
 
     /**
      * Resposta dos modos 03/07/0A: `[SID+0x40] [qtd (somente CAN)] [A B] [A B] ...`.
-     * Em CAN o 2� byte � a contagem; em K-Line n�o h� contagem.
+     * Em CAN o 2º byte é a contagem; em K-Line não há contagem.
      */
     fun parseObdResponse(data: ByteArray, kind: DtcKind, ecuId: Int?, hasCount: Boolean = true): List<Dtc> {
         if (data.isEmpty()) return emptyList()
@@ -71,17 +71,17 @@ object DtcDecoder {
     }
 }
 
-/** Base de descri��es de DTC (carregada de JSON pelo app). */
+/** Base de descrições de DTC (carregada de JSON pelo app). */
 class DtcDatabase(private val generic: Map<String, String>, private val manufacturer: Map<String, String> = emptyMap()) {
     fun describe(code: String): String? = manufacturer[code] ?: generic[code] ?: fallback(code)
 
     private fun fallback(code: String): String? {
         if (code.length < 2) return null
         val system = when (code[0]) {
-            'P' -> "Trem de for�a"; 'C' -> "Chassi"; 'B' -> "Carroceria"; 'U' -> "Rede/comunica��o"; else -> return null
+            'P' -> "Trem de força"; 'C' -> "Chassi"; 'B' -> "Carroceria"; 'U' -> "Rede/comunicação"; else -> return null
         }
-        val type = if (code[1] == '0' || code[1] == '2') "gen�rico" else "espec�fico do fabricante"
-        return "$system - c�digo $type (sem descri��o na base)"
+        val type = if (code[1] == '0' || code[1] == '2') "genérico" else "específico do fabricante"
+        return "$system – código $type (sem descrição na base)"
     }
 
     val size: Int get() = generic.size + manufacturer.size

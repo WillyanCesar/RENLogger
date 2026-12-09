@@ -47,7 +47,7 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
     val byPid = signals.associateBy { it.pid }
     while (true) {
         val row = readCsvRecord(reader) ?: break
-        require(row.size == header.size) { "Registro CSV inv�lido" }
+        require(row.size == header.size) { "Registro CSV inválido" }
         val signal = byPid[row[3].toIntOrNull(16)] ?: continue
         val utc = Instant.parse(row[0])
         val elapsed = row[1].toLong()
@@ -61,7 +61,7 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
         tail.addLast(reading)
         if (row[8].isNotBlank()) {
             if (markers.size == 100) markers.removeFirst()
-            markers.addLast("${elapsed / 1000}s � ${row[8]}")
+            markers.addLast("${elapsed / 1000}s · ${row[8]}")
         }
         count++
     }
@@ -81,7 +81,7 @@ private fun readCsvRecord(reader: BufferedReader): List<String>? {
             }
             '"'.code -> {
                 if (!quoted) {
-                    require(field.isEmpty()) { "Aspas em posi��o inv�lida" }
+                    require(field.isEmpty()) { "Aspas em posição inválida" }
                     quoted = true
                 } else {
                     reader.mark(1)

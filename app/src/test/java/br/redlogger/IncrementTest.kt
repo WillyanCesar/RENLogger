@@ -41,7 +41,7 @@ class IncrementTest {
     @Test fun keepsSessionsAndExportsOriginalCsvInZip() {
         val legacy = directory.resolve("ultima-sessao.csv").toFile().apply { writeText("original") }
         val store = SessionArchive(directory.resolve("sessoes").toFile(), legacy)
-        val pending = directory.resolve("pending.csv").toFile().apply { writeText("nova sess�o") }
+        val pending = directory.resolve("pending.csv").toFile().apply { writeText("nova sessão") }
         store.commit(pending)
         val saved = store.list().single { it.id != legacy.name }
         assertEquals(2, store.list().size)
@@ -49,7 +49,7 @@ class IncrementTest {
         store.write(saved.id, output, true)
         ZipInputStream(output.toByteArray().inputStream()).use {
             assertEquals("telemetria.csv", it.nextEntry.name)
-            assertEquals("nova sess�o", it.readBytes().decodeToString())
+            assertEquals("nova sessão", it.readBytes().decodeToString())
         }
         assertThrows(IllegalArgumentException::class.java) {
             store.write("../private.csv", output, false)
@@ -57,13 +57,13 @@ class IncrementTest {
     }
 
     @Test fun reviewsMultilineRawResponseAndPreservesZero() {
-        val row = listOf("2026-01-01T00:00:00Z", "1234", "Simula��o", "07", "0.0", "%",
+        val row = listOf("2026-01-01T00:00:00Z", "1234", "Simulação", "07", "0.0", "%",
             "ok", "Aquecimento", "Aquecimento", "410780\r\n\"OK\"").joinToString(",") { csvField(it) }
         val csv = "utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n$row\r\n"
         val review = csv.reader().buffered().use(::readSessionReview)
         assertEquals(1L, review.count)
         assertEquals(0.0, review.tail.single().value)
         assertEquals("410780\r\n\"OK\"", review.tail.single().raw)
-        assertEquals(listOf("1s � Aquecimento"), review.markers)
+        assertEquals(listOf("1s · Aquecimento"), review.markers)
     }
 }

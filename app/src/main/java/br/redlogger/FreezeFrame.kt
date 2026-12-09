@@ -8,7 +8,7 @@ internal data class FreezeFrame(val code: String?, val readings: List<FrozenRead
 internal suspend fun readFreezeFrame(link: ElmLink): FreezeFrame {
     val triggerRaw = link.exchange("020200")
     val trigger = payload(triggerRaw, listOf(0x42, 0x02, 0x00))
-    check(trigger?.size == 2) { "Quadro congelado 00 indispon�vel" }
+    check(trigger?.size == 2) { "Quadro congelado 00 indisponível" }
     if (trigger.all { it == 0 }) return FreezeFrame(null, emptyList(), triggerRaw)
     val supported = mutableSetOf<Int>()
     for (base in listOf(0, 32, 64)) {

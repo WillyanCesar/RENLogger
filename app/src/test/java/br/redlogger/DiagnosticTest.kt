@@ -34,7 +34,7 @@ class DiagnosticTest {
 
     @Test fun inventoriesBothSchemas(): Unit {
         assertTrue(inspectDdt("ecu.json", """{"ecuname":"Teste","obd":{},"requests":[{}],"data":{"rpm":{}}}""")
-            .summary.contains("1 requisi��es"))
+            .summary.contains("1 requisições"))
         assertTrue(inspectDdt("ecu.json.layout", """{"screens":{"dashboard":{}}}""").summary.contains("1 telas"))
         assertThrows(IllegalArgumentException::class.java) { inspectDdt("x.json", "{}") }
     }

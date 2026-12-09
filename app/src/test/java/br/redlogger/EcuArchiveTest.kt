@@ -10,7 +10,7 @@ import java.io.File
 class EcuArchiveTest {
     @Test fun opensOriginalCatalogAndEngineLayout() {
         val file = sequenceOf(File("ecu.zip"), File("../ecu.zip")).firstOrNull(File::isFile)
-        assumeTrue(file != null, "ECU.zip n�o est� dispon�vel")
+        assumeTrue(file != null, "ECU.zip não está disponível")
         val archive = EcuArchive(requireNotNull(file))
         val modules = archive.modules()
         assertTrue(modules.size > 4000)

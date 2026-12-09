@@ -38,8 +38,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private enum class Destination(val label: String, val icon: ImageVector) {
-    Home("In�cio", Icons.Default.Home), Ecus("ECUs", Icons.Default.List),
-    Diagnostics("Diagn�stico", Icons.Default.Info), Logs("Logs", Icons.Default.DateRange),
+    Home("Início", Icons.Default.Home), Ecus("ECUs", Icons.Default.List),
+    Diagnostics("Diagnóstico", Icons.Default.Info), Logs("Logs", Icons.Default.DateRange),
     More("Mais", Icons.Default.MoreVert)
 }
 
@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private var pendingCsv: SavedSession? = null
     private var pendingZip: SavedSession? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) findDevices() else bluetoothMessage = "Permiss�o Bluetooth recusada"
+        if (it) findDevices() else bluetoothMessage = "Permissão Bluetooth recusada"
     }
     private val importDocuments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         model.importDefinitions(it)
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing && (!model.state.value.recording || model.state.value.source == "Simula��o")) {
+        if (isFinishing && (!model.state.value.recording || model.state.value.source == "Simulação")) {
             model.disconnect()
         }
         super.onDestroy()
@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
         }
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         devices = if (adapter?.isEnabled == true) adapter.bondedDevices.toList().sortedBy { it.name } else emptyList()
-        bluetoothMessage = if (devices.isEmpty()) "Ative o Bluetooth e pareie o scanner nas configura��es do Android." else ""
+        bluetoothMessage = if (devices.isEmpty()) "Ative o Bluetooth e pareie o scanner nas configurações do Android." else ""
     }
 
     @Composable
@@ -155,16 +155,16 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("MissingPermission")
     @Composable
     private fun Home(state: LoggerState, diagnostics: () -> Unit, logs: () -> Unit) {
-        Page("In�cio", "Renault Advanced Diagnostics") {
+        Page("Início", "Renault Advanced Diagnostics") {
             item {
-                Panel("Ve�culo de refer�ncia") {
+                Panel("Veículo de referência") {
                     Text("Sandero 2019", style = MaterialTheme.typography.headlineSmall)
-                    Text("Renault � 1.0 SCe Flex")
-                    Text("Perfil OBD2 � vers�o da ECU a confirmar", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Renault · 1.0 SCe Flex")
+                    Text("Perfil OBD2 · versão da ECU a confirmar", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {
-                Panel("Scanner e conex�o") {
+                Panel("Scanner e conexão") {
                     if (state.running) {
                         Text(state.status)
                         OutlinedButton(onClick = model::disconnect) { Text("Desconectar") }
@@ -176,15 +176,15 @@ class MainActivity : ComponentActivity() {
                                 Text(runCatching { device.name }.getOrNull() ?: device.address)
                             }
                         }
-                        OutlinedButton(onClick = { model.start(null); diagnostics() }) { Text("Iniciar simula��o") }
+                        OutlinedButton(onClick = { model.start(null); diagnostics() }) { Text("Iniciar simulação") }
                     }
                 }
             }
             item {
-                Panel("Investiga��o P0420") {
-                    Text("Sondas, corre��es de mistura e falhas do m�dulo OBD2.")
-                    TextButton(onClick = diagnostics) { Text("Abrir diagn�stico") }
-                    if (state.sessions.isNotEmpty()) TextButton(onClick = logs) { Text("Abrir sess�es gravadas") }
+                Panel("Investigação P0420") {
+                    Text("Sondas, correções de mistura e falhas do módulo OBD2.")
+                    TextButton(onClick = diagnostics) { Text("Abrir diagnóstico") }
+                    if (state.sessions.isNotEmpty()) TextButton(onClick = logs) { Text("Abrir sessões gravadas") }
                 }
             }
         }
@@ -197,16 +197,16 @@ class MainActivity : ComponentActivity() {
     private fun Diagnostics(state: LoggerState) {
         val latest = state.samples.associateBy { it.signal }
         val monitoring = state.status.startsWith("Monitorando")
-        Page("Diagn�stico", "Investiga��o P0420") {
-            if (!monitoring && state.samples.isEmpty()) item { Text("Conecte um scanner ou inicie a simula��o em In�cio.") }
+        Page("Diagnóstico", "Investigação P0420") {
+            if (!monitoring && state.samples.isEmpty()) item { Text("Conecte um scanner ou inicie a simulação em Início.") }
             if (monitoring || latest.isNotEmpty()) {
                 item {
-                    Panel("Sondas de oxig�nio") {
+                    Panel("Sondas de oxigênio") {
                         OxygenChart(state.samples)
                     }
                 }
                 item {
-                    Panel("Par�metros OBD2") {
+                    Panel("Parâmetros OBD2") {
                         signals.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
                                 pair.forEach { signal ->
@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
                                     Column(Modifier.weight(1f)) {
                                         Text(signal.name, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TechnicalText(sample?.value?.let { displayValue(it, signal) }
-                                            ?: if (sample == null) "Indispon�vel" else "Sem resposta v�lida")
+                                            ?: if (sample == null) "Indisponível" else "Sem resposta válida")
                                     }
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -230,10 +230,10 @@ class MainActivity : ComponentActivity() {
                             state.freezeStatus != "Consultando quadro congelado") { Text("Ler freeze frame") }
                         if (state.freezeStatus.isNotEmpty()) Text(state.freezeStatus)
                         state.freeze?.let { snapshot ->
-                            Text(snapshot.code?.let { "DTC associado � $it" } ?: "Nenhum quadro congelado registrado")
+                            Text(snapshot.code?.let { "DTC associado · $it" } ?: "Nenhum quadro congelado registrado")
                             snapshot.readings.forEach { reading ->
-                                Text("${reading.signal.name} � " +
-                                    (reading.value?.let { displayValue(it, reading.signal) } ?: "Sem resposta v�lida"))
+                                Text("${reading.signal.name} · " +
+                                    (reading.value?.let { displayValue(it, reading.signal) } ?: "Sem resposta válida"))
                             }
                             TechnicalText(snapshot.triggerRaw.trim())
                         }
@@ -246,37 +246,37 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Logs(state: LoggerState) {
         var baseline by remember { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
-        Page("Logs", "Grava��o, hist�rico e exporta��o") {
+        Page("Logs", "Gravação, histórico e exportação") {
             item {
-                Panel("Grava��o") {
+                Panel("Gravação") {
                     if (state.recording) {
-                        Button(onClick = model::finishRecording) { Text("Encerrar grava��o") }
+                        Button(onClick = model::finishRecording) { Text("Encerrar gravação") }
                         Text(state.phase.ifBlank { "Marque a fase atual do ensaio" })
                         for (phase in listOf("Partida a frio", "Aquecimento", "Marcha lenta",
-                            "Rota��o estabilizada", "Condu��o", "Desacelera��o")) {
+                            "Rotação estabilizada", "Condução", "Desaceleração")) {
                             TextButton(onClick = { model.markPhase(phase) }, enabled = !state.markerQueued) { Text(phase) }
                         }
                     } else {
                         Button(onClick = model::startRecording, enabled = state.status.startsWith("Monitorando")) {
-                            Text("Gravar sess�o")
+                            Text("Gravar sessão")
                         }
-                        if (!state.running) Text("Inicie uma aquisi��o para gravar.")
+                        if (!state.running) Text("Inicie uma aquisição para gravar.")
                     }
                 }
             }
-            if (state.sessions.isEmpty()) item { Text("Nenhuma sess�o gravada.") }
+            if (state.sessions.isEmpty()) item { Text("Nenhuma sessão gravada.") }
             items(state.sessions, key = { it.id }) { session ->
                 Panel(sessionDate.format(session.updatedAt)) {
-                    TextButton(onClick = { model.review(session) }) { Text("Analisar sess�o") }
+                    TextButton(onClick = { model.review(session) }) { Text("Analisar sessão") }
                     if (state.reviewing == session.id) {
                         val review = state.review
-                        if (review == null) Text("Lendo sess�o.") else {
-                            Text("${review.source} � ${review.count} amostras")
+                        if (review == null) Text("Lendo sessão…") else {
+                            Text("${review.source} · ${review.count} amostras")
                             OxygenChart(review.tail)
                             review.markers.forEach { Text(it) }
                             SessionStatistics(review, baseline?.takeUnless { it.first.id == session.id })
                             Row {
-                                TextButton(onClick = { baseline = session to review }) { Text("Usar como refer�ncia") }
+                                TextButton(onClick = { baseline = session to review }) { Text("Usar como referência") }
                                 if (baseline != null) TextButton(onClick = { baseline = null }) { Text("Limpar") }
                             }
                         }
@@ -298,9 +298,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun More(state: LoggerState, mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
-        Page("Mais", "Configura��es e defini��o de m�dulos") {
+        Page("Mais", "Configurações e definição de módulos") {
             item {
-                Panel("Apar�ncia") {
+                Panel("Aparência") {
                     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                         ThemeMode.entries.forEach { option ->
                             FilterChip(selected = mode == option, onClick = { setMode(option) },
@@ -312,14 +312,14 @@ class MainActivity : ComponentActivity() {
             item {
                 Panel("Bases DDT") {
                     Button(onClick = { importDocuments.launch(arrayOf("*/*")) }) { Text("Importar JSON e layouts") }
-                    if (state.definitions.isEmpty()) Text("Nenhuma defini��o importada.")
+                    if (state.definitions.isEmpty()) Text("Nenhuma definição importada.")
                 }
             }
             items(state.definitions) { entry ->
                 Panel(entry.ecu ?: entry.name) {
                     Text(entry.summary)
                     if (entry.tx != null || entry.rx != null) {
-                        TechnicalText("${entry.protocol.orEmpty()} � ${entry.tx ?: "-"} > ${entry.rx ?: "-"}")
+                        TechnicalText("${entry.protocol.orEmpty()} · ${entry.tx ?: "—"} › ${entry.rx ?: "—"}")
                     }
                     val key = entry.storageKey
                     if (key != null && entry.ecu != null) {
@@ -328,7 +328,7 @@ class MainActivity : ComponentActivity() {
                     if (key != null && entry.screens.isNotEmpty()) {
                         val definition = matchingDefinition(entry.name, state.definitions)
                         DdtLayoutExplorer(key, definition, model::openDdtLayout,
-                            state.status.startsWith("Monitorando") && state.source != "Simula��o" && !state.recording,
+                            state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
                             model::readDdt)
                     }
                 }
@@ -381,14 +381,14 @@ private fun GlobalStatus(state: LoggerState) {
                     elapsed / 3600, elapsed / 60 % 60, elapsed % 60), color = LoggerSpace.recording,
                     fontFamily = FontFamily.Monospace)
             }
-            val connection = if (state.source == "Simula��o") "Simula��o � ${state.status}" else state.status
+            val connection = if (state.source == "Simulação") "Simulação · ${state.status}" else state.status
             Text(connection, style = MaterialTheme.typography.bodySmall)
             if (state.message.isNotBlank()) Text(state.message, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
-internal val sessionDate = DateTimeFormatter.ofPattern("dd/MM/yyyy � HH:mm:ss").withZone(ZoneId.systemDefault())
+internal val sessionDate = DateTimeFormatter.ofPattern("dd/MM/yyyy · HH:mm:ss").withZone(ZoneId.systemDefault())
 
 private fun displayValue(value: Double, signal: Signal) =
     String.format(Locale.getDefault(), "%.2f %s", value, signal.definition.unit)
@@ -399,19 +399,19 @@ private fun OxygenChart(samples: List<Sample>) {
     val begin = (end - 15_000).coerceAtLeast(0)
     val visible = samples.filter { it.elapsedMs >= begin && it.signal.pid in 0x14..0x15 }
     if (visible.none { it.value != null }) {
-        Text("Sem amostras de tens�o dispon�veis.")
+        Text("Sem amostras de tensão disponíveis.")
         return
     }
     val pre = MaterialTheme.colorScheme.primary
     val post = MaterialTheme.colorScheme.secondary
     val grid = MaterialTheme.colorScheme.outlineVariant
-    Text("Tens�o � �ltimos 15 s � 0 a 1,28 V", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("Tensão · últimos 15 s · 0 a 1,28 V", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-        Text("Pr�-catalisador", color = pre)
-        Text("P�s-catalisador", color = post)
+        Text("Pré-catalisador", color = pre)
+        Text("Pós-catalisador", color = post)
     }
     Canvas(Modifier.fillMaxWidth().height(LoggerSpace.chart).semantics {
-        contentDescription = "Gr�fico das tens�es pr� e p�s-catalisador nos �ltimos quinze segundos"
+        contentDescription = "Gráfico das tensões pré e pós-catalisador nos últimos quinze segundos"
     }) {
         for (line in 0..4) {
             val y = size.height * line / 4

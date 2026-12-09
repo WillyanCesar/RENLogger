@@ -17,7 +17,7 @@ class AnalysisTest {
                    "Torque":{"firstbyte":4},"Modo":{"firstbyte":6,"bitoffset":2},
                    "Contador":{"firstbyte":7,"endian":"Little"}
                 }},
-                {"name":"Grava��o","sentbytes":"2EEF00","receivebyte_dataitems":{"Torque":{"firstbyte":4}}}
+                {"name":"Gravação","sentbytes":"2EEF00","receivebyte_dataitems":{"Torque":{"firstbyte":4}}}
             ]}
         """).jsonObject)
         val read = reader.reads.single()
@@ -32,7 +32,7 @@ class AnalysisTest {
         val rows = (0..600).map { index ->
             val value = when (index) { 0 -> "0.0"; 600 -> ""; else -> "10.0" }
             val quality = if (index == 600) "sem_resposta_valida" else "ok"
-            "2026-01-01T00:00:00Z,${1000 + index},Simula��o,07,$value,%,$quality,,,"
+            "2026-01-01T00:00:00Z,${1000 + index},Simulação,07,$value,%,$quality,,,"
         }
         val review = (listOf(header) + rows).joinToString("\n").reader().buffered().use(::readSessionReview)
         assertEquals(601L, review.count)

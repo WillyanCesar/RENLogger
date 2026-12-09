@@ -25,18 +25,18 @@ internal fun inspectDdt(filename: String, content: String): DdtEntry {
     }
     val screens = root["screens"] as? JsonObject
     if (screens != null) {
-        return DdtEntry(filename, "${screens.size} telas � ${count("categories")} categorias",
+        return DdtEntry(filename, "${screens.size} telas · ${count("categories")} categorias",
             screens = screens.keys.sorted())
     }
     val name = (root["ecuname"] as? JsonPrimitive)?.contentOrNull
     val obd = root["obd"] as? JsonObject
     require(!name.isNullOrBlank() && obd != null &&
         (root["requests"] is JsonArray || root["requests"] is JsonObject)) {
-        "Estrutura DDT n�o reconhecida"
+        "Estrutura DDT não reconhecida"
     }
     fun field(key: String) = (obd[key] as? JsonPrimitive)?.contentOrNull
-    return DdtEntry(filename, "${count("autoidents")} identifica��es � ${count("data")} par�metros � " +
-        "${count("requests")} requisi��es � ${count("devices")} dispositivos",
+    return DdtEntry(filename, "${count("autoidents")} identificações · ${count("data")} parâmetros · " +
+        "${count("requests")} requisições · ${count("devices")} dispositivos",
         name, field("protocol"), field("send_id"), field("recv_id"), field("funcaddr"))
 }
 
@@ -56,14 +56,14 @@ internal class DdtLibrary(private val directory: File) {
         DdtWorkspace(parseDdtLayout(load(layoutKey)), definitionKey?.let(::reader))
 
     private fun load(key: String): JsonObject {
-        require(key.matches(Regex("[0-9A-F]{64}"))) { "Identificador DDT inv�lido" }
+        require(key.matches(Regex("[0-9A-F]{64}"))) { "Identificador DDT inválido" }
         val stored = Json.parseToJsonElement(File(directory, "$key.json").readText()).jsonObject
         return Json.parseToJsonElement(stored.getValue("definition").jsonPrimitive.content).jsonObject
     }
 
     fun save(name: String, content: String) {
         inspectDdt(name, content)
-        check(directory.isDirectory || directory.mkdirs()) { "Pasta DDT indispon�vel" }
+        check(directory.isDirectory || directory.mkdirs()) { "Pasta DDT indisponível" }
         val hash = MessageDigest.getInstance("SHA-256").digest(content.toByteArray()).joinToString("") {
             hex(it.toInt() and 0xff)
         }
