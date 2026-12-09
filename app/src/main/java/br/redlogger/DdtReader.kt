@@ -9,7 +9,10 @@ internal data class DdtRead(val name: String, val requestHex: String, val prefix
     val minimum: Int, val fields: JsonObject)
 
 internal class DdtReader(private val root: JsonObject) {
-    val reads: List<DdtRead> = when (val requests = root["requests"]) {
+    private val requests = root["requests"]
+    private val definitions = root["data"] as? JsonObject
+
+    val reads: List<DdtRead> = when (requests) {
         is JsonArray -> requests.mapNotNull { parseRead(it as? JsonObject) }
         is JsonObject -> requests.mapNotNull { (name, request) -> parseRead(request as? JsonObject, name) }
         else -> emptyList()
@@ -19,11 +22,25 @@ internal class DdtReader(private val root: JsonObject) {
         val value = parseHex(input) ?: error("Informe somente os bytes hexadecimais da resposta, sem cabeçalho CAN")
         require(value.take(request.prefix.size) == request.prefix) { "A resposta pertence a outra requisição ou é negativa" }
         require(value.size >= request.minimum) { "Resposta menor que o tamanho indicado na definição" }
-        val definitions = root["data"] as? JsonObject
         return request.fields.map { (name, item) ->
             val definition = definitions?.get(name) as? JsonObject
             DdtReading(name, decodeField(value, item as? JsonObject, definition), definition?.string("unit").orEmpty())
         }
+    }
+
+    fun decimalInput(input: DdtDisplay): DdtDecimalField? {
+        val request = when (requests) {
+            is JsonArray -> requests.asSequence().mapNotNull { it as? JsonObject }
+                .filter { it.string("name") == input.request }.take(2).toList().singleOrNull()
+            is JsonObject -> (requests[input.request] as? JsonObject)
+                ?: requests.values.asSequence().mapNotNull { it as? JsonObject }
+                    .filter { it.string("name") == input.request }.take(2).toList().singleOrNull()
+            else -> null
+        } ?: return null
+        val fields = request["sendbyte_dataitems"] as? JsonObject ?: return null
+        if (fields[input.name] !is JsonObject) return null
+        val definition = definitions?.get(input.name) as? JsonObject ?: return null
+        return ddtDecimalField(definition)
     }
 
     private fun decodeField(response: List<Int>, item: JsonObject?, definition: JsonObject?): String? {

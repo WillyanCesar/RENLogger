@@ -154,8 +154,13 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
         if (screen.inputs.isNotEmpty()) {
             item { Text("Campos de configuração da definição", style = MaterialTheme.typography.titleMedium) }
             items(screen.inputs) { input ->
-                ListItem(headlineContent = { Text(input.name) },
-                    supportingContent = { Text("Edição indisponível no modo offline") })
+                val field = remember(workspace, input) { workspace.reader?.decimalInput(input) }
+                if (field != null) {
+                    DecimalPreview(input.name, field)
+                } else {
+                    ListItem(headlineContent = { Text(input.name) },
+                        supportingContent = { Text("Edição indisponível no modo offline") })
+                }
             }
         }
     }
@@ -206,3 +211,26 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
         dismissButton = { TextButton(enabled = !fetching, onClick = { pending = emptyList() }) { Text("Cancelar") } })
 }
 
+
+@Composable
+private fun DecimalPreview(name: String, field: DdtDecimalField) {
+    var value by androidx.compose.runtime.saveable.rememberSaveable(name) { mutableStateOf("") }
+    val result = remember(value, field) {
+        value.takeIf { it.isNotBlank() }?.let { runCatching { field.preview(it) } }
+    }
+    val error = result?.exceptionOrNull()
+    OutlinedTextField(
+        value = value,
+        onValueChange = { if (it.length <= 128) value = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(name) },
+        suffix = field.unit.takeIf(String::isNotBlank)?.let { unit -> { Text(unit) } },
+        supportingText = {
+            Text(error?.message ?: result?.getOrNull()?.let { "Valor bruto $it" }
+                ?: "Prévia offline em decimal")
+        },
+        isError = error != null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        singleLine = true
+    )
+}

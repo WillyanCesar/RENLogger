@@ -16,7 +16,7 @@ O CSV contém UTC, tempo monotônico, origem, PID, valor, unidade, qualidade, fa
 
 Importe juntos o arquivo de definição .json e seu .json.layout com o mesmo nome-base. Em **Mais**, abra **Abrir telas DDT** no layout. Use a busca para localizar categorias ou telas e abra uma tela para ver os parâmetros e botões declarados. Selecione uma requisição compatível, cole a resposta capturada e aplique para atualizar os valores vinculados.
 
-O app adapta a disposição ao Material 3 e usa as posições originais para ordenar os itens. Os botões de leitura compatíveis abrem o fluxo de capturas. Com um scanner Bluetooth ativo, sem gravação e com TX/RX CAN de 11 bits declarados, **Consultar scanner** executa uma leitura fixa 21 ou 22, valida o identificador da resposta e restaura o endereçamento OBD2. A compatibilidade entre a ECU instalada e o JSON deve ser confirmada para o ensaio físico. Entradas de configuração e ações incompatíveis são exibidas como indisponíveis.
+O app adapta a disposição ao Material 3 e usa as posições originais para ordenar os itens. Os botões de leitura compatíveis abrem o fluxo de capturas. Com um scanner Bluetooth ativo, sem gravação e com TX/RX CAN de 11 bits declarados, **Consultar scanner** executa uma leitura fixa 21 ou 22, valida o identificador da resposta e restaura o endereçamento OBD2. A compatibilidade entre a ECU instalada e o JSON deve ser confirmada para o ensaio físico. Campos numéricos com escala definida permitem digitar em decimal e visualizar o valor bruto em hexadecimal. O app verifica se o valor cabe no campo e se respeita a resolução da definição. A prévia funciona offline. As demais entradas e ações incompatíveis aparecem como indisponíveis.
 
 ## O que está disponível
 
