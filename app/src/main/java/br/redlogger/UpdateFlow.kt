@@ -1,8 +1,5 @@
 package br.redlogger
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +14,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 internal fun UpdateFlow(
@@ -75,13 +73,7 @@ internal fun UpdateFlow(
         )
     }
     if (showDetails && available != null) {
-        UpdateDetails(available, installedVersion, close = { showDetails = false }) { url ->
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                notice = "Abra a página de versões do REN LOGGER em um navegador."
-            }
-        }
+        key(available.apkUrl) { UpdateDetails(available, installedVersion, close = { showDetails = false }) }
     }
     notice?.let { message ->
         AlertDialog(
@@ -97,9 +89,29 @@ internal fun UpdateFlow(
 private fun UpdateDetails(
     release: RenRelease,
     installedVersion: String,
-    close: () -> Unit,
-    open: (String) -> Unit
+    close: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloading by remember { mutableStateOf(false) }
+    var percent by remember { mutableStateOf<Int?>(null) }
+    var downloaded by remember { mutableStateOf<File?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    fun install(file: File) {
+        message = try {
+            if (openRenInstaller(context, file)) null
+            else "Autorize o REN LOGGER a instalar apps nesta tela do Android. Ao voltar, toque em Instalar atualização."
+        } catch (_: android.content.ActivityNotFoundException) {
+            "O instalador do Android não está disponível neste aparelho."
+        } catch (_: SecurityException) {
+            "O Android bloqueou a abertura do instalador."
+        } catch (_: IllegalArgumentException) {
+            downloaded = null
+            "O APK não está mais disponível. Baixe a atualização novamente."
+        }
+    }
+
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
             Column(
@@ -118,11 +130,57 @@ private fun UpdateDetails(
                     Text("O que mudou", style = MaterialTheme.typography.titleLarge)
                     Text(release.changelog.ifBlank { "Esta versão foi publicada sem notas." })
                 }
-                val apk = release.apkUrl
-                Button(
-                    onClick = { open(apk ?: release.pageUrl) },
-                    modifier = Modifier.align(Alignment.End)
-                ) { Text(if (apk == null) "Ver no GitHub" else "Baixar APK") }
+                if (downloading) {
+                    val progress = percent
+                    if (progress == null || progress == 100) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                    Text(when (progress) {
+                        null -> "Baixando atualização…"
+                        100 -> "Verificando o APK…"
+                        else -> "Baixando atualização… $progress%"
+                    })
+                }
+                message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (release.apkUrl == null) {
+                    Text("Esta versão ainda não tem APK para baixar.")
+                } else {
+                    Button(
+                        enabled = !downloading,
+                        onClick = {
+                            val file = downloaded
+                            if (file?.isFile == true) {
+                                install(file)
+                            } else {
+                                downloaded = null
+                                downloading = true
+                                percent = null
+                                message = null
+                                scope.launch {
+                                    try {
+                                        val verified = downloadRenApk(context, release) { percent = it }
+                                        downloaded = verified
+                                        downloading = false
+                                        install(verified)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: IllegalArgumentException) {
+                                        message = failure.message ?: "O APK não pôde ser validado."
+                                    } catch (_: Exception) {
+                                        message = "Não foi possível baixar ou validar a atualização. Tente novamente."
+                                    } finally {
+                                        downloading = false
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(if (downloaded == null) "Baixar atualização" else "Instalar atualização")
+                    }
+                }
             }
         }
     }

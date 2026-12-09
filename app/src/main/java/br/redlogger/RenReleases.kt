@@ -15,7 +15,8 @@ internal data class RenRelease(
     val version: String,
     val changelog: String,
     val pageUrl: String,
-    val apkUrl: String?
+    val apkUrl: String?,
+    val apkSha256: String? = null
 )
 
 private val versionPattern = Regex("[vV]?([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:\\+[0-9A-Za-z.-]+)?")
@@ -49,10 +50,12 @@ internal fun parseRenRelease(payload: String, installedVersion: String): RenRele
     val apk = (release["assets"] as? JsonArray).orEmpty().firstNotNullOfOrNull { element ->
         val asset = element as? JsonObject ?: return@firstNotNullOfOrNull null
         if (asset.string("state") != "uploaded") return@firstNotNullOfOrNull null
-        downloadUrl(asset.string("browser_download_url"))
+        val url = downloadUrl(asset.string("browser_download_url")) ?: return@firstNotNullOfOrNull null
+        val digest = asset.string("digest")?.lowercase()?.takeIf { it.matches(Regex("sha256:[0-9a-f]{64}")) }
+        url to digest?.removePrefix("sha256:")
     }
     return RenRelease(available.joinToString("."), release.string("body").orEmpty().trim(),
-        "$REN_RELEASES/tag/$tag", apk)
+        "$REN_RELEASES/tag/$tag", apk?.first, apk?.second)
 }
 
 internal suspend fun findRenUpdate(installedVersion: String): RenRelease? = withContext(Dispatchers.IO) {

@@ -42,7 +42,7 @@ Importe o ECU.zip em **ECUs**. Com o scanner Bluetooth conectado, toque em **Ide
 
 ## Atualizações
 
-Ao abrir o app, o REN LOGGER verifica a versão estável mais recente no GitHub Releases. Se houver uma versão nova, toque em **Ver novidades** para comparar as versões, ler o changelog e baixar o APK pelo navegador. O Android solicita a confirmação da instalação. Você também pode verificar em **Mais → Atualizações**.
+Ao abrir o app, o REN LOGGER verifica a versão estável mais recente no GitHub Releases. Se houver uma versão nova, toque em **Ver novidades** para comparar as versões, ler o changelog e baixar o APK dentro do app. O REN LOGGER verifica o pacote, a versão e a assinatura do APK antes de abrir o instalador. Na primeira vez, o Android pode pedir autorização para o REN LOGGER instalar apps. Após autorizá-lo, volte e toque em **Instalar atualização**. Você também pode verificar em **Mais → Atualizações**.
 
 ### Publicação de uma versão
 
