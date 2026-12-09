@@ -41,6 +41,28 @@ jobs:
           fi
           printf 'RELEASE_TAG=v%s\n' "$version" >> "$GITHUB_ENV"
           sdkmanager 'platforms;android-35' 'build-tools;36.0.0'
+      - name: Validar chave de assinatura
+        env:
+          REN_KEYSTORE_BASE64: ${{ secrets.REN_KEYSTORE_BASE64 }}
+          REN_KEYSTORE_PASSWORD: ${{ secrets.REN_KEYSTORE_PASSWORD }}
+          REN_KEY_ALIAS: ${{ secrets.REN_KEY_ALIAS }}
+          REN_KEY_PASSWORD: ${{ secrets.REN_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [[ -z "$REN_KEYSTORE_BASE64" || -z "$REN_KEYSTORE_PASSWORD" || -z "$REN_KEY_ALIAS" || -z "$REN_KEY_PASSWORD" ]]; then
+            echo "::error::Configure os quatro segredos de assinatura REN no repositório."
+            exit 1
+          fi
+          keystore="$(mktemp)"
+          trap 'rm -f -- "$keystore"' EXIT
+          if ! printf '%s' "$REN_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore"; then
+            echo "::error::REN_KEYSTORE_BASE64 precisa conter somente o arquivo da chave codificado em Base64."
+            exit 1
+          fi
+          if ! keytool -list -storetype PKCS12 -keystore "$keystore" -alias "$REN_KEY_ALIAS" -storepass:env REN_KEYSTORE_PASSWORD > /dev/null 2>&1; then
+            echo "::error::Confira o arquivo da chave, o alias e a senha do keystore."
+            exit 1
+          fi
       - name: Testar e compilar
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
       - name: Assinar e verificar APK
@@ -57,7 +79,7 @@ jobs:
           fi
           keystore="$(mktemp)"
           trap 'rm -f -- "$keystore"' EXIT
-          printf '%s' "$REN_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          printf '%s' "$REN_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore"
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           asset="RENLogger-$RELEASE_TAG.apk"
           "$apksigner" sign --ks "$keystore" --ks-key-alias "$REN_KEY_ALIAS" \
