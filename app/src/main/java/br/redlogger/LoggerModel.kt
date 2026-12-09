@@ -14,6 +14,7 @@ import java.io.File
 
 internal data class LoggerState(
     val status: String = "Desconectado",
+    val loadingLocal: Boolean = true,
     val running: Boolean = false,
     val source: String = "",
     val samples: List<Sample> = emptyList(),
@@ -48,9 +49,18 @@ internal class LoggerModel(private val app: Application) {
     private var rows = 0
 
     init {
-        mutable.update { it.copy(sessions = archive.list()) }
         scope.launch {
-            publishCatalog()
+            try {
+                val sessions = withContext(Dispatchers.IO) { archive.list() }
+                mutable.update { it.copy(sessions = sessions) }
+                publishCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                report(failure)
+            } finally {
+                mutable.update { it.copy(loadingLocal = false) }
+            }
         }
     }
 
@@ -70,8 +80,10 @@ internal class LoggerModel(private val app: Application) {
                 val link = if (device == null) Simulator() else ClassicLink(device)
                 link.use {
                     if (it is ClassicLink) it.connect()
+                    mutable.update { current -> current.copy(status = "Inicializando scanner") }
                     val obd = Obd(it)
                     val adapter = obd.setup()
+                    mutable.update { current -> current.copy(status = "Verificando comunicação") }
                     val supported = obd.discover()
                     val profile = signals.filter { signal -> signal.pid in supported }
                     check(profile.isNotEmpty()) { "O módulo não anunciou PIDs deste perfil" }
@@ -219,6 +231,9 @@ internal class LoggerModel(private val app: Application) {
 
     suspend fun openDdtLayout(layoutKey: String, definitionKey: String?): DdtWorkspace =
         catalogLock.withLock { withContext(Dispatchers.IO) { catalog.workspace(layoutKey, definitionKey) } }
+
+    fun findSavedSession(id: String): SavedSession? =
+        state.value.sessions.firstOrNull { it.id == id } ?: archive.list().firstOrNull { it.id == id }
 
     fun review(session: SavedSession) {
         mutable.update { it.copy(reviewing = session.id, review = null, message = "") }

@@ -5,6 +5,10 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.List
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -37,20 +41,25 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class Destination(val label: String, val icon: ImageVector) {
-    Home("Início", Icons.Default.Home), Ecus("ECUs", Icons.Default.List),
+private enum class Destination(val label: String, val icon: ImageVector, val inNav: Boolean = true) {
+    Home("Início", Icons.Default.Home), Ecus("ECUs", Icons.AutoMirrored.Filled.List),
     Diagnostics("Diagnóstico", Icons.Default.Info), Logs("Logs", Icons.Default.DateRange),
-    More("Mais", Icons.Default.MoreVert)
+    More("Mais", Icons.Default.MoreVert),
+    Bluetooth("Scanner", Icons.Default.Settings, false), Vehicles("Veículos", Icons.Default.Home, false)
 }
 
 class MainActivity : ComponentActivity() {
     private var devices by mutableStateOf<List<BluetoothDevice>>(emptyList())
     private var bluetoothMessage by mutableStateOf("")
+    private var hasBluetoothPermission by mutableStateOf(false)
+    private var bluetoothEnabled by mutableStateOf<Boolean?>(null)
+    private lateinit var vehicleProfiles: VehicleProfiles
     private lateinit var model: LoggerModel
     private var pendingCsv: SavedSession? = null
     private var pendingZip: SavedSession? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) findDevices() else bluetoothMessage = "Permissão Bluetooth recusada"
+        findDevices(requestPermission = false)
+        if (!it) bluetoothMessage = "Permissão Bluetooth recusada."
     }
     private val importDocuments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         model.importDefinitions(it)
@@ -67,6 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = (application as LoggerApplication).logger
+        vehicleProfiles = VehicleProfiles(getSharedPreferences("ren-vehicle-profiles", MODE_PRIVATE))
         pendingCsv = restoreExport(savedInstanceState, "csv")
         pendingZip = restoreExport(savedInstanceState, "zip")
         val prefs = getSharedPreferences("red-logger", MODE_PRIVATE)
@@ -76,7 +86,9 @@ class MainActivity : ComponentActivity() {
             ) }
             LoggerTheme(mode) {
                 val state by model.state.collectAsState()
-                UpdateFlow { installedVersion, checking, checkNow ->
+                if (state.loadingLocal) {
+                    Surface(color = MaterialTheme.colorScheme.background) { LoggerStartup() }
+                } else UpdateFlow { installedVersion, checking, checkNow ->
                     LoggerScreen(state, mode, installedVersion, checking, checkNow) { newMode ->
                         mode = newMode
                         prefs.edit().putString("theme", mode.name).apply()
@@ -84,6 +96,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        findDevices(requestPermission = false)
     }
 
     override fun onDestroy() {
@@ -100,18 +117,39 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restoreExport(savedState: Bundle?, key: String): SavedSession? =
-        model.state.value.sessions.firstOrNull { it.id == savedState?.getString(key) }
+        savedState?.getString(key)?.let(model::findSavedSession)
 
     @SuppressLint("MissingPermission")
-    private fun findDevices() {
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            permission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun findDevices(requestPermission: Boolean) {
+        hasBluetoothPermission = Build.VERSION.SDK_INT < 31 ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        if (!hasBluetoothPermission) {
+            devices = emptyList()
+            bluetoothEnabled = null
+            if (requestPermission) permission.launch(Manifest.permission.BLUETOOTH_CONNECT)
             return
         }
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
-        devices = if (adapter?.isEnabled == true) adapter.bondedDevices.toList().sortedBy { it.name } else emptyList()
-        bluetoothMessage = if (devices.isEmpty()) "Ative o Bluetooth e pareie o scanner nas configurações do Android." else ""
+        bluetoothEnabled = adapter?.isEnabled == true
+        devices = if (bluetoothEnabled == true) adapter?.bondedDevices.orEmpty().sortedBy(::scannerName) else emptyList()
+        bluetoothMessage = when {
+            adapter == null -> "Este aparelho não tem Bluetooth."
+            bluetoothEnabled != true -> "Ative o Bluetooth nas configurações do Android."
+            devices.isEmpty() -> "Pareie o scanner nas configurações Bluetooth do Android."
+            else -> ""
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun scannerName(device: BluetoothDevice) =
+        runCatching { device.name }.getOrNull()?.takeIf(String::isNotBlank) ?: "Scanner ${device.address}"
+
+    private fun openBluetoothSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        } catch (_: android.content.ActivityNotFoundException) {
+            bluetoothMessage = "Abra as configurações do Android para gerenciar o Bluetooth."
+        }
     }
 
     @Composable
@@ -120,14 +158,22 @@ class MainActivity : ComponentActivity() {
         checkNow: () -> Unit, setMode: (ThemeMode) -> Unit
     ) {
         var destination by rememberSaveable { mutableStateOf(Destination.Home) }
+        var profiles by remember { mutableStateOf(vehicleProfiles.load()) }
+        var selectedId by remember { mutableStateOf(vehicleProfiles.selected(profiles).id) }
+        val selectedVehicle = profiles.firstOrNull { it.id == selectedId } ?: profiles.first()
+        fun selectVehicle(profile: VehicleProfile) {
+            selectedId = profile.id
+            vehicleProfiles.select(profile)
+        }
+        BackHandler(enabled = !destination.inNav) { destination = Destination.Home }
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 720.dp
             Scaffold(
                 topBar = { GlobalStatus(state) },
                 bottomBar = {
                     if (!wide) NavigationBar {
-                        Destination.entries.forEach { page ->
-                            NavigationBarItem(destination == page, { destination = page },
+                        Destination.entries.filter { it.inNav }.forEach { page ->
+                            NavigationBarItem((destination == page || (!destination.inNav && page == Destination.Home)), { destination = page },
                                 icon = { Icon(page.icon, null) }, label = { Text(page.label) })
                         }
                     }
@@ -135,16 +181,39 @@ class MainActivity : ComponentActivity() {
             ) { inner ->
                 Row(Modifier.padding(inner).fillMaxSize()) {
                     if (wide) NavigationRail {
-                        Destination.entries.forEach { page ->
-                            NavigationRailItem(destination == page, { destination = page },
+                        Destination.entries.filter { it.inNav }.forEach { page ->
+                            NavigationRailItem((destination == page || (!destination.inNav && page == Destination.Home)), { destination = page },
                                 icon = { Icon(page.icon, null) }, label = { Text(page.label) })
                         }
                     }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
                         androidx.compose.runtime.saveable.rememberSaveableStateHolder().SaveableStateProvider(destination.name) {
                             when (destination) {
-                                Destination.Home -> Home(state, { destination = Destination.Diagnostics },
-                                    { destination = Destination.Logs })
+                                Destination.Home -> Dashboard(state, selectedVehicle,
+                                    vehicles = { destination = Destination.Vehicles },
+                                    bluetooth = { destination = Destination.Bluetooth },
+                                    modules = { destination = Destination.Ecus },
+                                    diagnostics = { destination = Destination.Diagnostics },
+                                    logs = { destination = Destination.Logs })
+                                Destination.Vehicles -> VehiclesScreen(profiles, selectedVehicle,
+                                    select = ::selectVehicle,
+                                    save = { profile ->
+                                        profiles = if (profiles.any { it.id == profile.id }) {
+                                            profiles.map { if (it.id == profile.id) profile else it }
+                                        } else profiles + profile
+                                        vehicleProfiles.save(profiles)
+                                        selectVehicle(profile)
+                                    },
+                                    back = { destination = Destination.Home })
+                                Destination.Bluetooth -> ScannerScreen(state,
+                                    devices.map { PairedScanner(it.address, scannerName(it)) },
+                                    hasBluetoothPermission, bluetoothEnabled, bluetoothMessage,
+                                    refresh = { findDevices(requestPermission = true) },
+                                    openSettings = ::openBluetoothSettings,
+                                    connect = { address -> devices.firstOrNull { it.address == address }?.let { model.start(it) } },
+                                    disconnect = model::disconnect,
+                                    simulate = { model.start(null); destination = Destination.Diagnostics },
+                                    back = { destination = Destination.Home })
                                 Destination.Ecus -> Ecus(state)
                                 Destination.Diagnostics -> Diagnostics(state)
                                 Destination.Logs -> Logs(state)
@@ -152,44 +221,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    @Composable
-    private fun Home(state: LoggerState, diagnostics: () -> Unit, logs: () -> Unit) {
-        Page("Início", "Renault Advanced Diagnostics") {
-            item {
-                Panel("Veículo de referência") {
-                    Text("Sandero 2019", style = MaterialTheme.typography.headlineSmall)
-                    Text("Renault · 1.0 SCe Flex")
-                    Text("Perfil OBD2 · versão da ECU a confirmar", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                Panel("Scanner e conexão") {
-                    if (state.running) {
-                        Text(state.status)
-                        OutlinedButton(onClick = model::disconnect) { Text("Desconectar") }
-                    } else {
-                        Button(onClick = ::findDevices) { Text("Adaptadores pareados") }
-                        if (bluetoothMessage.isNotEmpty()) Text(bluetoothMessage)
-                        devices.forEach { device ->
-                            OutlinedButton(onClick = { model.start(device) }) {
-                                Text(runCatching { device.name }.getOrNull() ?: device.address)
-                            }
-                        }
-                        OutlinedButton(onClick = { model.start(null); diagnostics() }) { Text("Iniciar simulação") }
-                    }
-                }
-            }
-            item {
-                Panel("Investigação P0420") {
-                    Text("Sondas, correções de mistura e falhas do módulo OBD2.")
-                    TextButton(onClick = diagnostics) { Text("Abrir diagnóstico") }
-                    if (state.sessions.isNotEmpty()) TextButton(onClick = logs) { Text("Abrir sessões gravadas") }
                 }
             }
         }
@@ -401,12 +432,17 @@ private fun GlobalStatus(state: LoggerState) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.red_logger_mark), null, Modifier.size(32.dp))
                 Spacer(Modifier.width(LoggerSpace.small))
-                Text("REN LOGGER", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Column(Modifier.weight(1f)) {
+                    Text("REN LOGGER", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text("Advanced Renault Diagnostics", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (state.recording) Text(String.format(Locale.ROOT, "REC  %02d:%02d:%02d",
                     elapsed / 3600, elapsed / 60 % 60, elapsed % 60), color = LoggerSpace.recording,
                     fontFamily = FontFamily.Monospace)
             }
-            val connection = if (state.source == "Simulação") "Simulação · ${state.status}" else state.status
+            val connection = if (state.running && state.source == "Simulação") "Simulação · ${state.status}" else state.status
             Text(connection, style = MaterialTheme.typography.bodySmall)
             if (state.message.isNotBlank()) Text(state.message, style = MaterialTheme.typography.bodySmall)
         }

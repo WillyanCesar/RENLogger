@@ -5,7 +5,7 @@ Aplicativo Android para investigação OBD2 e organização de bases DDT. A inte
 ## Experimentar
 
 1. Instale o APK debug em um dispositivo com Android 10 ou superior.
-2. Em **Início**, escolha **Iniciar simulação** ou selecione um scanner Bluetooth Classic já pareado no Android.
+2. Em **Início → Scanner OBD-II**, selecione um scanner Bluetooth Classic pareado ou toque em **Iniciar simulação**. O cartão **Veículo selecionado** abre o cadastro e a seleção de perfis locais. O perfil altera o veículo mostrado no painel. Os registros continuam no histórico geral.
 3. Em **Diagnóstico**, consulte as sondas, o STFT, o LTFT e os DTCs. **Ler freeze frame** consulta o quadro OBD2 00 e mostra o DTC associado, quando disponível.
 4. Em **Logs**, inicie uma gravação, marque uma fase e encerre. Abra **Analisar sessão** para ver a contagem, os marcadores e as sondas no trecho final. Em **Ver estatísticas da sessão**, confira a contagem de amostras válidas e indisponíveis e o mínimo, a média e o máximo da sessão inteira. Marque **Usar como referência** e abra outra sessão para comparar as médias. Exporte o registro como CSV ou ZIP.
 5. Em **Mais**, importe os JSON e layouts DDT originais. As definições ficam disponíveis após reabrir o app. Arquivos com conteúdo idêntico são deduplicados. Abra **Examinar leituras DDT**, selecione uma leitura e cole os bytes hexadecimais da resposta já remontada, com o SID positivo e o identificador. O explorador trabalha offline com leituras fixas 21 e 22 e informa quando um campo não pode ser interpretado.
