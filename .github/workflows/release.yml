@@ -1,6 +1,7 @@
 name: Publicar APK do REN LOGGER
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*.*.*'
@@ -11,6 +12,10 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: ren-logger-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -23,10 +28,15 @@ jobs:
         shell: bash
         run: |
           version="$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)"
-          if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Execute a publicação manual a partir da branch main."
+            exit 1
+          fi
+          if [[ -z "$version" || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ) ]]; then
             echo "A tag precisa corresponder ao versionName do app."
             exit 1
           fi
+          printf 'RELEASE_TAG=v%s\n' "$version" >> "$GITHUB_ENV"
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Testar e compilar
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
@@ -46,7 +56,7 @@ jobs:
           trap 'rm -f -- "$keystore"' EXIT
           printf '%s' "$REN_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          asset="RENLogger-$GITHUB_REF_NAME.apk"
+          asset="RENLogger-$RELEASE_TAG.apk"
           "$apksigner" sign --ks "$keystore" --ks-key-alias "$REN_KEY_ALIAS" \
             --ks-pass env:REN_KEYSTORE_PASSWORD --key-pass env:REN_KEY_PASSWORD \
             --out "$asset" app/build/outputs/apk/release/app-release-unsigned.apk
@@ -55,5 +65,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "RENLogger-$GITHUB_REF_NAME.apk" \
-            --verify-tag --title "REN LOGGER ${GITHUB_REF_NAME#v}" --generate-notes
+          tag_options=(--verify-tag)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag_options=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$RELEASE_TAG" "RENLogger-$RELEASE_TAG.apk" \
+            "${tag_options[@]}" --title "REN LOGGER ${RELEASE_TAG#v}" --generate-notes
