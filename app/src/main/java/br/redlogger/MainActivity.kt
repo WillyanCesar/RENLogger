@@ -343,9 +343,13 @@ class MainActivity : ComponentActivity() {
                     }
                     if (key != null && entry.screens.isNotEmpty()) {
                         val definition = matchingDefinition(entry.name, state.definitions)
-                        DdtLayoutExplorer(key, definition, model::openDdtLayout,
-                            state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
-                            model::readDdt)
+                        for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
+                            androidx.compose.runtime.key(section) {
+                                DdtLayoutExplorer(key, definition, model::openDdtLayout,
+                                    state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
+                                    model::readDdt, section)
+                            }
+                        }
                     }
                 }
             }

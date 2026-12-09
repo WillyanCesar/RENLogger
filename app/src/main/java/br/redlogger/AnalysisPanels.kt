@@ -18,8 +18,9 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
     var error by remember(key) { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<DdtRead?>(null) }
+    var decimalRaw by remember(selected) { mutableStateOf(false) }
     var input by remember(selected) { mutableStateOf("") }
-    var readings by remember(selected, input) { mutableStateOf<List<DdtReading>>(emptyList()) }
+    var readings by remember(selected, input, decimalRaw) { mutableStateOf<List<DdtReading>>(emptyList()) }
     var decodeError by remember(selected, input) { mutableStateOf<String?>(null) }
     LaunchedEffect(key) {
         try { reader = open(key) }
@@ -33,10 +34,12 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
             if (request != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     TechnicalText("Requisição ${request.requestHex}")
+                    DdtItemHelp(request.name, DdtItemRole.Capture)
+                    FilterChip(decimalRaw, { decimalRaw = !decimalRaw }, label = { Text("Decimal bruto") })
                     OutlinedTextField(value = input, onValueChange = { if (it.length <= 12000) input = it },
                         label = { Text("Resposta hexadecimal capturada") }, minLines = 2, maxLines = 3)
                     Button(onClick = {
-                        runCatching { checkNotNull(reader).decode(request, input) }
+                        runCatching { checkNotNull(reader).decode(request, input, decimalRaw) }
                             .onSuccess { readings = it; decodeError = null }
                             .onFailure { decodeError = it.message; readings = emptyList() }
                     }, enabled = input.isNotBlank()) { Text("Decodificar") }
@@ -44,6 +47,7 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
                     LazyColumn(Modifier.heightIn(max = 220.dp)) {
                         items(readings) { reading ->
                             Text(reading.name)
+                            DdtItemHelp(reading.name, DdtItemRole.Parameter, reader?.fieldComment(reading.name))
                             TechnicalText(reading.value?.let { "$it ${reading.unit}".trimEnd() } ?: "Indisponível")
                             HorizontalDivider()
                         }

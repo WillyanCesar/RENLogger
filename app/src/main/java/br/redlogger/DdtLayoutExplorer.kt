@@ -14,9 +14,12 @@ import androidx.compose.ui.window.DialogProperties
 
 internal enum class DdtSection(val label: String, private val terms: Regex) {
     Tests("Testes", Regex("\\b(test\\w*|actuator\\w*|actionneur\\w*|atuador\\w*)\\b", RegexOption.IGNORE_CASE)),
-    Resets("Resets", Regex("\\b(reset\\w*|reinitial\\w*|réinitial\\w*|adaptation\\w*|apprentissage\\w*)\\b", RegexOption.IGNORE_CASE));
+    Resets("Resets", Regex("(?<![\\p{L}\\p{N}])(reset\\p{L}*|reinitial\\p{L}*|réinitial\\p{L}*|reinicial\\p{L}*|adaptation\\p{L}*|adaptação|apprentissage\\p{L}*)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE));
 
-    fun matches(category: String, name: String): Boolean = terms.containsMatchIn("$category $name")
+    fun matches(category: String, screen: DdtScreen): Boolean =
+        terms.containsMatchIn("$category ${screen.name}") || screen.actions.any {
+            terms.containsMatchIn(it.label) || it.requests.any(terms::containsMatchIn)
+        }
 }
 
 @Composable
@@ -58,35 +61,65 @@ internal fun DdtLayoutExplorer(
                     if (loaded == null) {
                         Text(error ?: "Carregando layout…", Modifier.padding(vertical = LoggerSpace.medium))
                     } else if (screen == null) {
-                        Column {
-                            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Buscar tela ou categoria") }, singleLine = true)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
-                                if (section != null && loaded.layout.categories.none { category ->
-                                        category.screens.any { section.matches(category.name, it) }
-                                    }) {
-                                    item { Text("Nenhuma tela correspondente encontrada pelos nomes do layout.") }
-                                }
-                                for (category in loaded.layout.categories) {
-                                    val entries = category.screens.filter {
-                                        (section == null || section.matches(category.name, it)) &&
-                                            (it.contains(query.trim(), true) || category.name.contains(query.trim(), true))
-                                    }
-                                    if (entries.isEmpty()) continue
-                                    item { Text(category.name, Modifier.padding(top = LoggerSpace.medium),
-                                        style = MaterialTheme.typography.titleMedium) }
-                                    items(entries) { name ->
-                                        TextButton(onClick = { selected = loaded.layout.screens[name] }) { Text(name) }
-                                    }
-                                }
-                            }
-                        }
+                        DdtScreenList(loaded, section, query, { query = it }, { selected = it })
                     } else {
-                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive) }
+                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive, section) }
                     }
                 }
                 HorizontalDivider()
                 TextButton(onClick = goBack) { Text(if (screen == null) "Fechar" else "Voltar às telas") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DdtScreenList(
+    workspace: DdtWorkspace,
+    section: DdtSection?,
+    query: String,
+    changeQuery: (String) -> Unit,
+    select: (DdtScreen) -> Unit
+) {
+    val groups = remember(workspace, section, query) {
+        val term = query.trim()
+        workspace.layout.categories.mapNotNull { category ->
+            val screens = category.screens.mapNotNull(workspace.layout.screens::get).filter { screen ->
+                (section == null || section.matches(category.name, screen)) &&
+                    (screen.name.contains(term, ignoreCase = true) || category.name.contains(term, ignoreCase = true) ||
+                        screen.actions.any { it.label.contains(term, ignoreCase = true) })
+            }
+            if (screens.isEmpty()) null else category.name to screens
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+        if (section == DdtSection.Resets) {
+            Text("Procedimentos da definição DDT • consulta", color = MaterialTheme.colorScheme.primary)
+        }
+        OutlinedTextField(query, changeQuery, modifier = Modifier.fillMaxWidth(),
+            label = { Text(if (section == DdtSection.Resets) "Buscar procedimento ou categoria" else "Buscar tela ou categoria") },
+            singleLine = true)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+            if (groups.isEmpty()) item { Text("Nenhum resultado para esta seleção.") }
+            for ((category, entries) in groups) {
+                item {
+                    Text(category, Modifier.padding(top = LoggerSpace.small),
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                items(entries, key = { "${category.length}:$category${it.name}" }) { entry ->
+                    OutlinedCard(onClick = { select(entry) }, modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = { Text(entry.name) },
+                            supportingContent = if (section == DdtSection.Resets) {
+                                { Text(entry.actions.joinToString(" • ") { it.label }.ifBlank { "Detalhes do procedimento" },
+                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                            } else null,
+                            trailingContent = { Text("›", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.titleLarge) },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        )
+                    }
+                }
             }
         }
     }
@@ -99,7 +132,15 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
 ) {
     val scope = rememberCoroutineScope()
     var fetching by remember { mutableStateOf(false) }
-    val responses = remember { mutableStateMapOf<String, Map<String, DdtReading>>() }
+    var decimalRaw by remember { mutableStateOf(false) }
+    val captures = remember { mutableStateMapOf<DdtRead, String>() }
+    val captured = captures.toMap()
+    val responses = remember(captured, decimalRaw) {
+        val reader = workspace.reader
+        if (reader == null) emptyMap() else captured.map { (request, raw) ->
+            request.name to reader.decode(request, raw, decimalRaw).associateBy(DdtReading::name)
+        }.toMap()
+    }
     var pending by remember { mutableStateOf<List<DdtRead>>(emptyList()) }
     var payload by remember { mutableStateOf("") }
     var decodeError by remember { mutableStateOf<String?>(null) }
@@ -111,16 +152,30 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-        item { Text("Leitura de parâmetros DDT", style = MaterialTheme.typography.titleMedium) }
+        if (section == DdtSection.Resets) {
+            item { Text("Procedimento em consulta. Comandos de reset ficam indisponíveis.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
         if (screen.labels.isNotEmpty()) {
-            item { Text(screen.labels.joinToString("\n"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(screen.labels) { label ->
+                Column {
+                    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (explainDdtItem(label, DdtItemRole.Action).translation != null) DdtItemHelp(label, DdtItemRole.Action)
+                }
+            }
         }
         if (screen.displays.isNotEmpty()) {
-            item { Text("Parâmetros", style = MaterialTheme.typography.titleMedium) }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Parâmetros", style = MaterialTheme.typography.titleMedium)
+                    FilterChip(decimalRaw, { decimalRaw = !decimalRaw }, label = { Text("Decimal bruto") })
+                }
+            }
             items(screen.displays) { field ->
                 val reading = responses[field.request]?.get(field.name)
                 ListItem(headlineContent = { Text(field.name) }, supportingContent = {
-                    Text(field.request.ifBlank { "Requisição ausente no layout" })
+                    DdtItemHelp(field.name, DdtItemRole.Parameter, workspace.reader?.fieldComment(field.name))
                 }, trailingContent = {
                     Text(when {
                         reading?.value != null -> "${reading.value} ${reading.unit}".trimEnd()
@@ -136,18 +191,32 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
             item { Text("Capturas por requisição", style = MaterialTheme.typography.titleMedium) }
             items(readable) { name ->
                 val read = checkNotNull(workspace.read(name))
-                OutlinedButton(onClick = { select(listOf(name)) }) { Text("${read.requestHex} · $name") }
+                OutlinedCard(onClick = { select(listOf(name)) }, modifier = Modifier.fillMaxWidth()) {
+                    ListItem(headlineContent = { Text(name) }, supportingContent = {
+                        Column {
+                            DdtItemHelp(name, DdtItemRole.Capture)
+                            TechnicalText(read.requestHex)
+                        }
+                    }, trailingContent = { Text("›", color = MaterialTheme.colorScheme.primary) })
+                }
             }
         }
         if (screen.actions.isNotEmpty()) {
-            item { Text("Botões da definição", style = MaterialTheme.typography.titleMedium) }
+            item { Text(if (section == DdtSection.Resets) "Ações do procedimento" else "Botões da definição", style = MaterialTheme.typography.titleMedium) }
             items(screen.actions) { action ->
                 val canReview = workspace.eligible(action)
+                val details: @Composable () -> Unit = {
+                    Column {
+                        DdtItemHelp(action.label, DdtItemRole.Action)
+                        if (!canReview) Text("Execução indisponível nesta tela.")
+                    }
+                }
                 if (canReview) {
-                    OutlinedButton(onClick = { select(action.requests) }) { Text(action.label) }
+                    OutlinedCard(onClick = { select(action.requests) }, modifier = Modifier.fillMaxWidth()) {
+                        ListItem(headlineContent = { Text(action.label) }, supportingContent = details)
+                    }
                 } else {
-                    ListItem(headlineContent = { Text(action.label) },
-                        supportingContent = { Text("Ação indisponível no modo offline") })
+                    ListItem(headlineContent = { Text(action.label) }, supportingContent = details)
                 }
             }
         }
@@ -155,11 +224,16 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
             item { Text("Campos de configuração da definição", style = MaterialTheme.typography.titleMedium) }
             items(screen.inputs) { input ->
                 val field = remember(workspace, input) { workspace.reader?.decimalInput(input) }
-                if (field != null) {
-                    DecimalPreview(input.name, field)
-                } else {
-                    ListItem(headlineContent = { Text(input.name) },
-                        supportingContent = { Text("Edição indisponível no modo offline") })
+                val options = remember(workspace, input) { workspace.reader?.inputOptions(input).orEmpty() }
+                Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+                    Text(input.name, style = MaterialTheme.typography.titleSmall)
+                    DdtItemHelp(input.name, DdtItemRole.Input, workspace.reader?.fieldComment(input.name))
+                    when {
+                        options.isNotEmpty() -> ChoicePreview(input.name, options)
+                        field != null -> DecimalPreview(input.name, field)
+                        else -> Text("Prévia indisponível para este campo.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -168,7 +242,7 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     fun applyResponse(input: String) {
         runCatching { checkNotNull(workspace.reader).decode(request, input) }
             .onSuccess {
-                responses[request.name] = it.associateBy(DdtReading::name)
+                captures[request] = input
                 pending = pending.drop(1)
                 payload = ""
                 decodeError = null
@@ -223,7 +297,7 @@ private fun DecimalPreview(name: String, field: DdtDecimalField) {
         value = value,
         onValueChange = { if (it.length <= 128) value = it },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text(name) },
+        label = { Text("Valor decimal") },
         suffix = field.unit.takeIf(String::isNotBlank)?.let { unit -> { Text(unit) } },
         supportingText = {
             Text(error?.message ?: result?.getOrNull()?.let { "Valor bruto $it" }
@@ -233,4 +307,41 @@ private fun DecimalPreview(name: String, field: DdtDecimalField) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         singleLine = true
     )
+}
+@Composable
+private fun ChoicePreview(name: String, options: List<DdtValueOption>) {
+    var expanded by remember { mutableStateOf(false) }
+    var selected by remember(name, options) { mutableStateOf<DdtValueOption?>(null) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedCard(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            ListItem(
+                headlineContent = { Text("Opção de configuração") },
+                supportingContent = { Text(selected?.let { "Prévia: ${it.label} • código ${it.code}" } ?: "Selecionar uma opção para prévia") },
+                trailingContent = { Text("▾", color = MaterialTheme.colorScheme.primary) }
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text("${option.label} · ${option.code}") }, onClick = {
+                    selected = option
+                    expanded = false
+                })
+            }
+        }
+    }
+}
+@Composable
+internal fun DdtItemHelp(name: String, role: DdtItemRole, originalComment: String? = null) {
+    val help = remember(name, role) { explainDdtItem(name, role) }
+    Column {
+        help.translation?.let {
+            Text(it, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(help.purpose, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+        if (help.translation == null && originalComment != null) {
+            Text("Nota original: $originalComment", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }

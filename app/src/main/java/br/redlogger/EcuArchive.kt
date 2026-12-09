@@ -10,6 +10,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +85,16 @@ internal fun EcuCatalogScreen() {
     val archiveFile = remember(context) { File(context.filesDir, "ecu-catalog.zip") }
     val archive = remember(archiveFile) { EcuArchive(archiveFile) }
     val scope = rememberCoroutineScope()
+    val preferences = remember(context) { context.getSharedPreferences("ecu-catalog", Context.MODE_PRIVATE) }
+    var favorites by remember(preferences) {
+        mutableStateOf(preferences.getStringSet("favorite-module-files", emptySet()).orEmpty().toSet())
+    }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    fun toggleFavorite(filename: String) {
+        val updated = if (filename in favorites) favorites - filename else favorites + filename
+        preferences.edit().putStringSet("favorite-module-files", updated).apply()
+        favorites = updated
+    }
     var modules by remember { mutableStateOf(emptyList<CatalogModule>()) }
     var selected by remember { mutableStateOf<CatalogModule?>(null) }
     var busy by remember { mutableStateOf(archiveFile.isFile) }
@@ -86,9 +103,10 @@ internal fun EcuCatalogScreen() {
     var group by remember { mutableStateOf<String?>(null) }
     var groupMenu by remember { mutableStateOf(false) }
     val groups = remember(modules) { modules.map { it.group }.distinct().sorted() }
-    val visible = remember(modules, query, group) {
+    val visible = remember(modules, query, group, favoritesOnly, favorites) {
         modules.filter { entry ->
-            (group == null || entry.group == group) &&
+            (!favoritesOnly || entry.filename in favorites) &&
+                (group == null || entry.group == group) &&
                 listOf(entry.name, entry.filename, entry.group, entry.address, entry.protocol)
                     .any { it.contains(query.trim(), ignoreCase = true) }
         }
@@ -142,7 +160,8 @@ internal fun EcuCatalogScreen() {
         if (modules.isNotEmpty()) {
             item {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Nome, endereço ou protocolo") }, singleLine = true)
+                    label = { Text("Nome, endereço ou protocolo") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }, singleLine = true)
                 Box {
                     TextButton(onClick = { groupMenu = true }) { Text(group ?: "Todas as categorias") }
                     DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
@@ -152,17 +171,43 @@ internal fun EcuCatalogScreen() {
                         }
                     }
                 }
-                if (visible.isEmpty()) Text("Nenhum módulo corresponde aos filtros.")
+                FilterChip(favoritesOnly, { favoritesOnly = !favoritesOnly }, label = { Text("Favoritos") })
+                if (visible.isEmpty()) Text(if (favoritesOnly && favorites.isEmpty())
+                    "Marque um módulo com a estrela para encontrá-lo aqui."
+                else "Nenhum módulo corresponde aos filtros.")
             }
             items(visible, key = { it.filename }) { entry ->
                 OutlinedCard(onClick = { selected = entry }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(LoggerSpace.medium)) {
-                        Text(entry.group, color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(entry.name, style = MaterialTheme.typography.titleMedium)
-                        TechnicalText(listOf(entry.protocol, entry.address).filter { it.isNotBlank() }.joinToString(" • "))
-                    }
+                    ListItem(
+                        leadingContent = {
+                            Surface(shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.primaryContainer) {
+                                Icon(Icons.Default.Info, contentDescription = null,
+                                    modifier = Modifier.padding(LoggerSpace.small),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                        },
+                        headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Column {
+                                Text(entry.group, color = MaterialTheme.colorScheme.secondary)
+                                TechnicalText(listOf(entry.protocol, entry.address).filter(String::isNotBlank).joinToString(" • "))
+                            }
+                        },
+                        trailingContent = {
+                            val favorite = entry.filename in favorites
+                            val label = if (favorite) "Remover ${entry.name} dos favoritos" else "Favoritar ${entry.name}"
+                            IconToggleButton(checked = favorite, enabled = !busy,
+                                onCheckedChange = { toggleFavorite(entry.filename) },
+                                modifier = Modifier.semantics { contentDescription = label }) {
+                                Text(if (favorite) "★" else "☆",
+                                    color = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.titleLarge)
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                    )
                 }
             }
         }

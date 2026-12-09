@@ -18,17 +18,27 @@ internal class DdtReader(private val root: JsonObject) {
         else -> emptyList()
     }.sortedBy { it.name.lowercase(Locale.ROOT) }
 
-    fun decode(request: DdtRead, input: String): List<DdtReading> {
+    fun decode(request: DdtRead, input: String, decimalRaw: Boolean = false): List<DdtReading> {
         val value = parseHex(input) ?: error("Informe somente os bytes hexadecimais da resposta, sem cabeçalho CAN")
         require(value.take(request.prefix.size) == request.prefix) { "A resposta pertence a outra requisição ou é negativa" }
         require(value.size >= request.minimum) { "Resposta menor que o tamanho indicado na definição" }
         return request.fields.map { (name, item) ->
             val definition = definitions?.get(name) as? JsonObject
-            DdtReading(name, decodeField(value, item as? JsonObject, definition), definition?.string("unit").orEmpty())
+            DdtReading(name, decodeField(value, item as? JsonObject, definition, decimalRaw), definition?.string("unit").orEmpty())
         }
     }
 
-    fun decimalInput(input: DdtDisplay): DdtDecimalField? {
+    fun fieldComment(name: String): String? =
+        (definitions?.get(name) as? JsonObject)?.string("comment")?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals(name, ignoreCase = true)
+        }
+
+    fun decimalInput(input: DdtDisplay): DdtDecimalField? = inputDefinition(input)?.let(::ddtDecimalField)
+
+    fun inputOptions(input: DdtDisplay): List<DdtValueOption> =
+        inputDefinition(input)?.let(::ddtOptions).orEmpty()
+
+    private fun inputDefinition(input: DdtDisplay): JsonObject? {
         val request = when (requests) {
             is JsonArray -> requests.asSequence().mapNotNull { it as? JsonObject }
                 .filter { it.string("name") == input.request }.take(2).toList().singleOrNull()
@@ -39,11 +49,10 @@ internal class DdtReader(private val root: JsonObject) {
         } ?: return null
         val fields = request["sendbyte_dataitems"] as? JsonObject ?: return null
         if (fields[input.name] !is JsonObject) return null
-        val definition = definitions?.get(input.name) as? JsonObject ?: return null
-        return ddtDecimalField(definition)
+        return definitions?.get(input.name) as? JsonObject
     }
 
-    private fun decodeField(response: List<Int>, item: JsonObject?, definition: JsonObject?): String? {
+    private fun decodeField(response: List<Int>, item: JsonObject?, definition: JsonObject?, decimalRaw: Boolean): String? {
         if (item == null || definition == null) return null
         val first = item.string("firstbyte")?.toIntOrNull() ?: return null
         val offset = item.string("bitoffset")?.toIntOrNull() ?: 0
@@ -74,8 +83,12 @@ internal class DdtReader(private val root: JsonObject) {
         if (signed && bytes !in 1..2) return null
         val value = if (signed && raw.testBit(bytes * 8 - 1)) raw.subtract(BigInteger.ONE.shiftLeft(bytes * 8)) else raw
         if (definition.string("scaled") != "true") {
-            val labels = definition["lists"] as? JsonObject
-            return labels?.string(value.toString()) ?: "0x$rawHex"
+            val options = ddtOptions(definition)
+            val label = options.firstOrNull { it.code == value }?.label
+            if (label != null) return label
+            val hasOptions = (definition["lists"] as? JsonObject)?.isNotEmpty() == true
+            val numeric = definition.string("unit").orEmpty().isNotBlank()
+            return if (!hasOptions && bits <= 64 && (numeric || decimalRaw)) value.toString() else "0x$rawHex"
         }
         val step = definition.number("step", 1.0) ?: return null
         val offsetValue = definition.number("offset", 0.0) ?: return null
