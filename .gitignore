@@ -8,3 +8,6 @@ local.properties
 ecu.zip
 *.jks
 *.keystore
+
+/.ren-signing/
+*.p12
