@@ -29,14 +29,16 @@ O app adapta a disposição ao Material 3 e usa as posições originais para ord
 | DDT | Inventário persistente, endereçamento declarado, nomes das telas importadas, pesquisa de leituras e decodificação offline de respostas capturadas |
 | Interface | Início, ECUs, Diagnóstico, Logs e Mais. Layout adaptativo e marca gráfica própria |
 
-## Identificação CAN da injeção
+## Catálogo e varredura CAN
 
-Importe o ECU.zip em **ECUs**. Com o scanner Bluetooth conectado, toque em **Identificar injeção**. O app consulta a identificação Renault R2 no endereço físico da injeção e compara versão de diagnóstico, fornecedor, software e edição com o catálogo. Se houver múltiplas correspondências, o app oferece os candidatos para seleção manual. A identificação nesta versão cobre somente a injeção CAN e não altera a sessão ou as configurações da ECU.
+A aba **ECUs** agrupa as entradas por categoria. Toque no cabeçalho para ver as definições. Entradas sem arquivo de definição ou layout ficam como **Indisponível**. Há categorias de referência mesmo antes de importar o ECU.zip.
+
+Com o ECU.zip importado, o scanner Bluetooth conectado e a gravação parada, toque em **Varrer todos os módulos** ou selecione um grupo e use **Varrer categoria selecionada**. O app consulta apenas os endereços físicos CAN de 11 bits compatíveis encontrados nas definições e mostra os resultados e o total de entradas que ficaram fora da varredura. A identificação usa leituras Renault R2 e UDS, sem executar operações de escrita. Definições com o mesmo endereço físico compartilham a consulta. Se houver mais de uma correspondência exata, o usuário escolhe a definição.
 
 ## Validação restante
 
 - **Sandero 2019 e Vgate iCar Pro 2S** — confirmar transporte da unidade física, inicialização, leitura do quadro congelado, identificação da origem das sondas, taxa efetiva por sinal e gravação com a tela bloqueada.
-- **ECUs Renault** — a aba ECUs importa o catálogo do ECU.zip e permite pesquisar, selecionar e favoritar módulos manualmente. As seções Testes e Resets permitem consulta offline. A tela de resets agrupa os procedimentos por categoria e permite buscar pelo nome da ação. Validação física da EMS312X, varredura de outros módulos, aquisição multimódulos, aquisição proprietária contínua, confirmação automática de compatibilidade e suporte a operações autenticadas de oficina ainda estão pendentes.
+- **ECUs Renault** — a aba ECUs importa o catálogo do ECU.zip e permite pesquisar, selecionar e favoritar módulos manualmente. As seções Testes e Resets permitem consulta offline. A tela de resets agrupa os procedimentos por categoria e permite buscar pelo nome da ação. Validação física da varredura CAN, aquisição multimódulos, aquisição proprietária contínua, confirmação automática de compatibilidade e suporte a operações autenticadas de oficina ainda estão pendentes.
 - **Outros itens do escopo** — BLE, motor CLIP, procedimentos de manutenção, reprodução temporal completa, gerenciamento de perfis e adaptação integral dos protótipos de design ainda estão pendentes.
 - A navegação foi implementada em Compose com estado salvo. A adoção de Jetpack Navigation continua pendente.
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -230,7 +231,7 @@ class MainActivity : ComponentActivity() {
     private fun Ecus(state: LoggerState) {
         EcuCatalogScreen(
             canScan = state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
-            readIdentity = { model.readDdt(injectionCanTarget, renaultR2Read) }
+            readIdentity = model::readDdt
         )
     }
 
@@ -463,13 +464,14 @@ private fun OxygenChart(samples: List<Sample>) {
         Text("Sem amostras de tensão disponíveis.")
         return
     }
-    val pre = MaterialTheme.colorScheme.primary
-    val post = MaterialTheme.colorScheme.secondary
+    val darkChart = MaterialTheme.colorScheme.surface.luminance() < 0.4f
+    val pre = if (darkChart) androidx.compose.ui.graphics.Color(0xFF56B4E9) else androidx.compose.ui.graphics.Color(0xFF005A9C)
+    val post = if (darkChart) androidx.compose.ui.graphics.Color(0xFFF6AE42) else androidx.compose.ui.graphics.Color(0xFFA64500)
     val grid = MaterialTheme.colorScheme.outlineVariant
     Text("Tensão · últimos 15 s · 0 a 1,28 V", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-        Text("Pré-catalisador", color = pre)
-        Text("Pós-catalisador", color = post)
+        Text("━ Pré-catalisador", color = pre)
+        Text("┄ Pós-catalisador", color = post)
     }
     Canvas(Modifier.fillMaxWidth().height(LoggerSpace.chart).semantics {
         contentDescription = "Gráfico das tensões pré e pós-catalisador nos últimos quinze segundos"
@@ -478,6 +480,7 @@ private fun OxygenChart(samples: List<Sample>) {
             val y = size.height * line / 4
             drawLine(grid, Offset(0f, y), Offset(size.width, y))
         }
+        val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
         for ((pid, color) in listOf(0x14 to pre, 0x15 to post)) {
             var previous: Offset? = null
             var time = Long.MIN_VALUE
@@ -488,7 +491,7 @@ private fun OxygenChart(samples: List<Sample>) {
                 }
                 if (point != null) {
                     if (time != Long.MIN_VALUE && sample.elapsedMs - time <= 3000) {
-                        previous?.let { drawLine(color, it, point, 2.dp.toPx()) }
+                        previous?.let { drawLine(color, it, point, 2.dp.toPx(), pathEffect = if (pid == 0x15) dash else null) }
                     }
                     drawCircle(color, 2.dp.toPx(), point)
                 }

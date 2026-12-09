@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,6 +22,9 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import java.io.File
@@ -28,32 +32,57 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.zip.ZipFile
 
-internal data class CatalogModule(
-    val filename: String, val name: String, val group: String,
-    val protocol: String, val address: String
-)
-
-private data class InjectionScanResult(
-    val message: String,
-    val identity: RenaultIdentity? = null,
-    val definitions: List<CatalogModule> = emptyList()
-)
-
 internal class EcuArchive(private val file: File) {
     fun modules(): List<CatalogModule> = ZipFile(file).use { zip ->
         val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
         index.mapNotNull { (name, value) ->
-            if (!name.endsWith(".json") || zip.getEntry(name) == null) return@mapNotNull null
+            if (!name.endsWith(".json", ignoreCase = true)) return@mapNotNull null
             val row = value as? JsonObject ?: return@mapNotNull null
             fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
             CatalogModule(name, field("ecuname").ifBlank { name.removeSuffix(".json") },
-                field("group").ifBlank { "Outros" }, field("protocol"), field("address"))
+                field("group").ifBlank { "Outros" }, field("protocol"), field("address"),
+                zip.getEntry(name) != null, zip.getEntry("$name.layout") != null, row.ecuIdentities())
         }.sortedBy { it.name.lowercase() }.also { require(it.isNotEmpty()) { "Catálogo vazio" } }
     }
 
     fun injectionMatches(identity: RenaultIdentity): List<String> = ZipFile(file).use { zip ->
         val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
         matchInjectionDefinitions(index, identity).filter { zip.getEntry(it) != null }
+    }
+
+    suspend fun scanTargets(modules: List<CatalogModule>): List<EcuScanTarget> {
+        val scanContext = currentCoroutineContext()
+        return ZipFile(file).use { zip ->
+            modules.asSequence()
+                .filter { it.hasDefinition && it.protocol.equals("CAN", ignoreCase = true) }
+                .mapNotNull { module ->
+                    scanContext.ensureActive()
+                    val entry = zip.getEntry(module.filename) ?: return@mapNotNull null
+                    val header = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { reader ->
+                        val prefix = StringBuilder()
+                        val buffer = CharArray(8192)
+                        var result: JsonObject? = null
+                        while (prefix.length < 131072) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            prefix.append(buffer, 0, count)
+                            val metadata = obdHeader.find(prefix)?.groupValues?.get(1) ?: continue
+                            result = runCatching { Json.parseToJsonElement(metadata).jsonObject }.getOrNull()
+                            break
+                        }
+                        result
+                    } ?: return@mapNotNull null
+                    val target = catalogCanTarget(module, header) ?: return@mapNotNull null
+                    target to module
+                }
+                .groupBy({ it.first }, { it.second })
+                .map { (target, definitions) -> EcuScanTarget(target, definitions) }
+                .sortedWith(compareBy<EcuScanTarget> { it.target != injectionCanTarget }.thenBy { it.target.tx }.thenBy { it.target.rx })
+        }
+    }
+
+    private companion object {
+        val obdHeader = Regex("""(?m)(?:^|[,{])\s*"obd"\s*:\s*(\{[^{}]{0,2048}\})""")
     }
 
     fun entry(name: String): String = ZipFile(file).use { it.readEntry(name) }
@@ -91,7 +120,7 @@ private fun importArchive(context: Context, uri: Uri, destination: File): List<C
 }
 
 @Composable
-internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> String) {
+internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend (DdtCanTarget, DdtRead) -> String) {
     val context = LocalContext.current
     val archiveFile = remember(context) { File(context.filesDir, "ecu-catalog.zip") }
     val archive = remember(archiveFile) { EcuArchive(archiveFile) }
@@ -113,23 +142,30 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
     var query by remember { mutableStateOf("") }
     var group by remember { mutableStateOf<String?>(null) }
     var groupMenu by remember { mutableStateOf(false) }
-    var scanning by remember { mutableStateOf(false) }
-    var scan by remember { mutableStateOf<InjectionScanResult?>(null) }
+    var scanTask by remember { mutableStateOf<Job?>(null) }
+    val scanning = scanTask != null
+    var scanLabel by remember { mutableStateOf<String?>(null) }
+    var scanStatus by remember { mutableStateOf<String?>(null) }
+    var scanCount by remember { mutableIntStateOf(0) }
+    var skippedDefinitions by remember { mutableIntStateOf(0) }
+    var scanResults by remember { mutableStateOf(emptyList<EcuScanResult>()) }
+    var showResults by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var candidates by remember { mutableStateOf<Set<String>?>(null) }
-    val scanAllowed by rememberUpdatedState(canScan)
     LaunchedEffect(canScan) {
-        if (!canScan) {
-            scan = null
-            candidates = null
+        if (!canScan && scanTask != null) {
+            scanTask?.cancel()
+            scanStatus = "Varredura interrompida. Verifique a conexão Bluetooth."
         }
     }
-    val groups = remember(modules) { modules.map { it.group }.distinct().sorted() }
-    val visible = remember(modules, query, group, favoritesOnly, favorites, candidates) {
-        modules.filter { entry ->
+    val catalog = remember(modules) { includeUnavailableModules(modules) }
+    val groups = remember(catalog) { catalog.map { it.category }.distinct().sorted() }
+    val visible = remember(catalog, query, group, favoritesOnly, favorites, candidates) {
+        catalog.filter { entry ->
             (candidates?.contains(entry.filename) != false) &&
                 (!favoritesOnly || entry.filename in favorites) &&
-                (group == null || entry.group == group) &&
-                listOf(entry.name, entry.filename, entry.group, entry.address, entry.protocol)
+                (group == null || entry.category == group) &&
+                listOf(entry.name, entry.filename, entry.category, entry.group, entry.address, entry.protocol)
                     .any { it.contains(query.trim(), ignoreCase = true) }
         }
     }
@@ -154,7 +190,11 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
                     modules = withContext(Dispatchers.IO) { importArchive(context, uri, archiveFile) }
                     selected = null
                     group = null
-                    scan = null
+                    scanResults = emptyList()
+                    scanLabel = null
+                    scanStatus = null
+                    scanCount = 0
+                    skippedDefinitions = 0
                     candidates = null
                 } catch (failure: CancellationException) {
                     throw failure
@@ -166,6 +206,47 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
             }
         }
     }
+    val sections = remember(visible) { visible.groupBy(CatalogModule::category).toSortedMap() }
+    val matchedFiles = remember(scanResults) {
+        scanResults.flatMap(EcuScanResult::matches).map(CatalogModule::filename).toSet()
+    }
+
+    fun scan(category: String?) {
+        if (scanning || busy || !canScan || modules.isEmpty()) return
+        val scopeModules = catalog.filter { category == null || it.category == category }
+        scanLabel = category ?: "Todos os módulos"
+        scanStatus = "Preparando endereços do catálogo…"
+        scanCount = 0
+        skippedDefinitions = 0
+        scanResults = emptyList()
+        candidates = null
+        scanTask = scope.launch {
+            try {
+                val targets = withContext(Dispatchers.IO) { archive.scanTargets(scopeModules) }
+                scanCount = targets.size
+                skippedDefinitions = scopeModules.size - targets.flatMap(EcuScanTarget::modules).distinctBy(CatalogModule::filename).size
+                if (targets.isEmpty()) {
+                    scanStatus = "Nenhum endereço CAN compatível nesta seleção."
+                    return@launch
+                }
+                val results = ArrayList<EcuScanResult>(targets.size)
+                for (target in targets) {
+                    scanStatus = "Consultando CAN ${target.target.tx} → ${target.target.rx}"
+                    results += scanEcu(target, readIdentity)
+                    scanResults = results.toList()
+                }
+                scanStatus = "Varredura concluída"
+            } catch (cancelled: CancellationException) {
+                if (scanStatus?.startsWith("Varredura interrompida") != true) scanStatus = "Varredura cancelada"
+                throw cancelled
+            } catch (failure: Exception) {
+                scanStatus = "Varredura interrompida: ${failure.message ?: "falha na consulta"}"
+            } finally {
+                scanTask = null
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(LoggerSpace.medium),
@@ -173,7 +254,7 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
     ) {
         item {
             Text("Módulos eletrônicos", style = MaterialTheme.typography.headlineSmall)
-            Text("Seleção manual • ${modules.size} definições", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Catálogo • ${catalog.size} entradas", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
                 enabled = !busy && !scanning) {
                 Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
@@ -181,89 +262,71 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        if (modules.isNotEmpty()) {
-            item {
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
-                        Text("Identificação CAN", style = MaterialTheme.typography.titleMedium)
-                        Text("Módulo de injeção Renault • somente leitura", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(enabled = canScan && !busy && !scanning, onClick = {
-                            scanning = true
-                            scan = null
-                            candidates = null
-                            scope.launch {
-                                try {
-                                    val identity = parseRenaultR2(readIdentity())
-                                    val result = if (identity == null) {
-                                        InjectionScanResult("Identificação inconclusiva")
-                                    } else {
-                                        val matches = withContext(Dispatchers.IO) { archive.injectionMatches(identity) }
-                                        val matchingFiles = matches.toSet()
-                                        val definitions = modules.filter { it.filename in matchingFiles }
-                                        val message = when (definitions.size) {
-                                            0 -> "A ECU respondeu, mas não há correspondência exata no catálogo"
-                                            1 -> "Correspondência exata no catálogo"
-                                            else -> "${definitions.size} definições coincidem. Selecione manualmente."
-                                        }
-                                        InjectionScanResult(message, identity, definitions)
-                                    }
-                                    if (scanAllowed) scan = result
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: DdtNoResponse) {
-                                    if (scanAllowed) scan = InjectionScanResult("Sem resposta à leitura de identificação")
-                                } catch (_: DdtResponseMismatch) {
-                                    if (scanAllowed) scan = InjectionScanResult("Resposta ausente ou incompatível com a identificação Renault R2")
-                                } catch (failure: Exception) {
-                                    if (scanAllowed) scan = InjectionScanResult(failure.message ?: "Falha ao consultar o módulo")
-                                } finally {
-                                    scanning = false
-                                }
-                            }
-                        }) { Text(if (scanning) "Consultando…" else "Identificar injeção") }
-                        if (!canScan && !scanning) Text("Conecte o scanner Bluetooth e encerre a gravação para consultar.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (canScan) scan?.let { result ->
-                            Text(result.message, style = MaterialTheme.typography.titleSmall)
-                            result.identity?.let {
-                                TechnicalText("Diag ${it.diagnosticVersion} · Fornecedor ${it.supplier} · SW ${it.software} · Versão ${it.version}")
-                            }
-                            if (result.definitions.size == 1) {
-                                val match = result.definitions.single()
-                                TextButton(onClick = { selected = match }) { Text("Abrir ${match.name}") }
-                            } else if (result.definitions.isNotEmpty()) {
-                                TextButton(onClick = {
-                                    group = null
-                                    favoritesOnly = false
-                                    query = ""
-                                    candidates = result.definitions.map { it.filename }.toSet()
-                                }) { Text("Filtrar candidatos") }
-                            }
-                        }
+        item {
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text("Nome, endereço ou protocolo") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }, singleLine = true)
+            Box {
+                TextButton(onClick = { groupMenu = true }) { Text(group ?: "Todas as categorias") }
+                DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
+                    (listOf(null) + groups).forEach { category ->
+                        DropdownMenuItem(text = { Text(category ?: "Todas as categorias") },
+                            onClick = { group = category; groupMenu = false })
                     }
                 }
             }
-            item {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Nome, endereço ou protocolo") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }, singleLine = true)
-                Box {
-                    TextButton(onClick = { groupMenu = true }) { Text(group ?: "Todas as categorias") }
-                    DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
-                        (listOf(null) + groups).forEach { category ->
-                            DropdownMenuItem(text = { Text(category ?: "Todas as categorias") },
-                                onClick = { group = category; groupMenu = false })
+            if (candidates != null) TextButton(onClick = { candidates = null }) { Text("Limpar candidatos da varredura") }
+            FilterChip(favoritesOnly, { favoritesOnly = !favoritesOnly }, label = { Text("Favoritos") })
+            if (visible.isEmpty()) Text(if (favoritesOnly && favorites.isEmpty())
+                "Marque um módulo com a estrela para encontrá-lo aqui."
+            else "Nenhum módulo corresponde aos filtros.")
+        }
+        item {
+            OutlinedCard(modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
+                Column(Modifier.padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    Text("Varredura de ECUs", style = MaterialTheme.typography.titleMedium)
+                    Text("Somente leitura • CAN de 11 bits", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (scanning) {
+                        if (scanCount == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { scanResults.size.toFloat() / scanCount }, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(onClick = { scanTask?.cancel() }) { Text("Cancelar varredura") }
+                    } else {
+                        Button(enabled = canScan && !busy && modules.isNotEmpty(), onClick = { scan(null) }) {
+                            Text("Varrer todos os módulos")
                         }
+                        OutlinedButton(enabled = canScan && !busy && modules.isNotEmpty() && group != null,
+                            onClick = { group?.let(::scan) }) { Text("Varrer categoria selecionada") }
+                    }
+                    if (modules.isEmpty()) Text("Importe o ECU.zip para obter os endereços CAN.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else if (!canScan && !scanning) Text("Conecte o scanner Bluetooth e encerre a gravação para varrer.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else if (group == null && !scanning) Text("Escolha uma categoria para varrer apenas aquele grupo.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    scanLabel?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                    scanStatus?.let { Text(it) }
+                    if (scanCount > 0) Text("${scanResults.size} de $scanCount endereços consultados")
+                    if (skippedDefinitions > 0) Text("$skippedDefinitions definições sem endereço compatível ou sem arquivo.")
+                    if (scanResults.isNotEmpty()) TextButton(onClick = { showResults = true }) { Text("Ver resultados") }
+                }
+            }
+        }
+            sections.forEach { (category, entries) ->
+                val open = category in expanded || group == category || query.isNotBlank() || favoritesOnly || candidates != null
+                item(key = "category:$category") {
+                    OutlinedCard(onClick = {
+                        expanded = if (category in expanded) expanded - category else expanded + category
+                    }, modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
+                        ListItem(
+                            headlineContent = { Text(category, style = MaterialTheme.typography.titleMedium) },
+                            supportingContent = { Text("${entries.count { it.available }} disponíveis de ${entries.size}") },
+                            trailingContent = { Text(if (open) "▾" else "›", color = MaterialTheme.colorScheme.primary) },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        )
                     }
                 }
-                if (candidates != null) TextButton(onClick = { candidates = null }) { Text("Limpar candidatos da varredura") }
-                FilterChip(favoritesOnly, { favoritesOnly = !favoritesOnly }, label = { Text("Favoritos") })
-                if (visible.isEmpty()) Text(if (favoritesOnly && favorites.isEmpty())
-                    "Marque um módulo com a estrela para encontrá-lo aqui."
-                else "Nenhum módulo corresponde aos filtros.")
-            }
-            items(visible, key = { it.filename }) { entry ->
-                OutlinedCard(onClick = { selected = entry }, enabled = !busy,
+                if (open) items(entries, key = { it.filename }) { entry ->
+                OutlinedCard(onClick = { selected = entry }, enabled = !busy && entry.available,
                     modifier = Modifier.fillMaxWidth()) {
                     ListItem(
                         leadingContent = {
@@ -278,13 +341,20 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
                         supportingContent = {
                             Column {
                                 Text(entry.group, color = MaterialTheme.colorScheme.secondary)
-                                TechnicalText(listOf(entry.protocol, entry.address).filter(String::isNotBlank).joinToString(" • "))
+                                val addressing = listOf(entry.protocol, entry.address).filter(String::isNotBlank).joinToString(" • ")
+                                if (addressing.isNotBlank()) TechnicalText(addressing)
+                                if (!entry.available) {
+                                    val reason = if (!entry.hasDefinition) "Sem arquivo de definição" else "Sem arquivo de layout"
+                                    Text("Indisponível · $reason", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else if (entry.filename in matchedFiles) {
+                                    Text("Encontrado na varredura", color = MaterialTheme.colorScheme.tertiary)
+                                }
                             }
                         },
                         trailingContent = {
                             val favorite = entry.filename in favorites
                             val label = if (favorite) "Remover ${entry.name} dos favoritos" else "Favoritar ${entry.name}"
-                            IconToggleButton(checked = favorite, enabled = !busy,
+                            IconToggleButton(checked = favorite, enabled = !busy && entry.available,
                                 onCheckedChange = { toggleFavorite(entry.filename) },
                                 modifier = Modifier.semantics { contentDescription = label }) {
                                 Text(if (favorite) "★" else "☆",
@@ -299,13 +369,48 @@ internal fun EcuCatalogScreen(canScan: Boolean, readIdentity: suspend () -> Stri
         }
     }
 
+    if (showResults) {
+        AlertDialog(
+            onDismissRequest = { showResults = false },
+            title = { Text("Resultados da varredura") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                    items(scanResults, key = { "${it.target.target.tx}/${it.target.target.rx}" }) { result ->
+                        val address = result.target.target
+                        ListItem(
+                            headlineContent = { Text(result.target.modules.map { it.category }.distinct().joinToString(" · ")) },
+                            supportingContent = {
+                                Column {
+                                    TechnicalText("${address.tx} → ${address.rx}")
+                                    Text(result.message)
+                                    result.identity?.let {
+                                        TechnicalText("Diag ${it.diagnosticVersion} · ${it.supplier} · SW ${it.software} · ${it.version}")
+                                    }
+                                    if (result.matches.isNotEmpty()) TextButton(onClick = {
+                                        group = null
+                                        favoritesOnly = false
+                                        query = ""
+                                        candidates = result.matches.map { it.filename }.toSet()
+                                        showResults = false
+                                    }) { Text("Ver definições encontradas") }
+                                }
+                            }
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showResults = false }) { Text("Fechar") } }
+        )
+    }
+
     selected?.let { entry ->
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text(entry.name) },
             text = {
                 Column {
-                    Text("Selecionado manualmente • presença ainda não verificada")
+                    Text(if (entry.filename in matchedFiles) "Identificação correspondente à varredura" else "Selecionado manualmente • presença ainda não verificada")
                     for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
                         key(section) {
                             DdtLayoutExplorer(

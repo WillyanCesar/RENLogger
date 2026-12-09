@@ -160,17 +160,24 @@ internal class LoggerModel(private val app: Application) {
 
     private suspend fun runDdtJob(link: ElmLink) {
         val query = ddtJob ?: return
-        try {
-            if (query.result.isActive) {
-                query.result.complete(readDdtResponse(link, query.target, query.request))
-            }
-        } catch (failure: Exception) {
-            query.result.completeExceptionally(failure)
-            if (failure is CancellationException || failure is DdtTransportFailure || failure is java.io.IOException) throw failure
-        } finally {
+        if (!query.result.isActive) {
             ddtJob = null
+            return
         }
+        val response = try {
+            readDdtResponse(link, query.target, query.request)
+        } catch (failure: Exception) {
+            ddtJob = null
+            if (failure is CancellationException || failure is DdtTransportFailure || failure is java.io.IOException) {
+                throw failure.also { query.result.completeExceptionally(it) }
+            }
+            query.result.completeExceptionally(failure)
+            return
+        }
+        ddtJob = null
+        query.result.complete(response)
     }
+
 
     fun disconnect() { job?.cancel() }
     fun readFaults() { faultsRequested = true }

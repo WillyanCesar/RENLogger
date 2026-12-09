@@ -10,8 +10,8 @@ android {
         applicationId = "br.redlogger"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.4"
+        versionCode = 10
+        versionName = "0.5.5"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
