@@ -1,0 +1,97 @@
+package br.redlogger
+
+import kotlinx.serialization.json.*
+import java.math.BigInteger
+import java.util.Locale
+
+internal data class DdtReading(val name: String, val value: String?, val unit: String)
+internal data class DdtRead(val name: String, val requestHex: String, val prefix: List<Int>,
+    val minimum: Int, val fields: JsonObject)
+
+internal class DdtReader(private val root: JsonObject) {
+    val reads: List<DdtRead> = when (val requests = root["requests"]) {
+        is JsonArray -> requests.mapNotNull { parseRead(it as? JsonObject) }
+        is JsonObject -> requests.mapNotNull { (name, request) -> parseRead(request as? JsonObject, name) }
+        else -> emptyList()
+    }.sortedBy { it.name.lowercase(Locale.ROOT) }
+
+    fun decode(request: DdtRead, input: String): List<DdtReading> {
+        val value = parseHex(input) ?: error("Informe somente os bytes hexadecimais da resposta, sem cabeçalho CAN")
+        require(value.take(request.prefix.size) == request.prefix) { "A resposta pertence a outra requisição ou é negativa" }
+        require(value.size >= request.minimum) { "Resposta menor que o tamanho indicado na definição" }
+        val definitions = root["data"] as? JsonObject
+        return request.fields.map { (name, item) ->
+            val definition = definitions?.get(name) as? JsonObject
+            DdtReading(name, decodeField(value, item as? JsonObject, definition), definition?.string("unit").orEmpty())
+        }
+    }
+
+    private fun decodeField(response: List<Int>, item: JsonObject?, definition: JsonObject?): String? {
+        if (item == null || definition == null) return null
+        val first = item.string("firstbyte")?.toIntOrNull() ?: return null
+        val offset = item.string("bitoffset")?.toIntOrNull() ?: 0
+        val bits = definition.string("bitscount")?.toIntOrNull() ?: 8
+        if (first !in 1..response.size || offset !in 0..7 || bits !in 1..512) return null
+        val start = first - 1
+        val count = (bits + offset + 7) / 8
+        if (count > response.size - start) return null
+        val endian = item.string("endian")?.takeUnless { it.isBlank() || it == "Inherited" }
+            ?: root.string("endian").orEmpty()
+        if (endian !in listOf("", "Big", "Little")) return null
+        val block = response.subList(start, start + count)
+        val mask = BigInteger.ONE.shiftLeft(bits).subtract(BigInteger.ONE)
+        val shift = if (endian == "Little") offset else count * 8 - offset - bits
+        var raw = BigInteger(block.joinToString("") { hex(it) }, 16).shiftRight(shift).and(mask)
+        val bytes = (bits + 7) / 8
+        var rawHex = raw.toString(16).uppercase(Locale.ROOT).padStart(bytes * 2, '0')
+        if (endian == "Little") {
+            rawHex = rawHex.chunked(2).asReversed().joinToString("")
+            raw = BigInteger(rawHex, 16)
+        }
+        if (definition.string("bytesascii") == "true") {
+            if (offset != 0 || bits % 8 != 0) return null
+            return rawHex.chunked(2).map { it.toInt(16) }
+                .takeWhile { it != 0 }.joinToString("") { if (it in 32..126) it.toChar().toString() else "�" }
+        }
+        val signed = definition.string("signed") == "true"
+        if (signed && bytes !in 1..2) return null
+        val value = if (signed && raw.testBit(bytes * 8 - 1)) raw.subtract(BigInteger.ONE.shiftLeft(bytes * 8)) else raw
+        if (definition.string("scaled") != "true") {
+            val labels = definition["lists"] as? JsonObject
+            return labels?.string(value.toString()) ?: "0x$rawHex"
+        }
+        val step = definition.number("step", 1.0) ?: return null
+        val offsetValue = definition.number("offset", 0.0) ?: return null
+        val divisor = definition.number("divideby", 1.0) ?: return null
+        if (divisor == 0.0) return null
+        return ((value.toDouble() * step + offsetValue) / divisor).takeIf(Double::isFinite)?.toString()
+    }
+}
+
+private fun parseRead(item: JsonObject?, fallback: String? = null): DdtRead? {
+    item ?: return null
+    val name = item.string("name") ?: fallback ?: return null
+    val request = parseHex(item.string("sentbytes").orEmpty()) ?: return null
+    if (item["sendbyte_dataitems"] != null && (item["sendbyte_dataitems"] as? JsonObject)?.isEmpty() != true) return null
+    val prefix = when {
+        request.size == 3 && request[0] == 0x22 -> listOf(0x62, request[1], request[2])
+        request.size == 2 && request[0] == 0x21 -> listOf(0x61, request[1])
+        else -> return null
+    }
+    val fields = item["receivebyte_dataitems"] as? JsonObject ?: return null
+    if (fields.isEmpty()) return null
+    return DdtRead(name, request.joinToString("") { hex(it) }, prefix,
+        (item.string("minbytes")?.toIntOrNull() ?: 0).coerceAtLeast(prefix.size), fields)
+}
+
+private fun parseHex(value: String): List<Int>? {
+    val cleaned = value.filterNot(Char::isWhitespace)
+    if (cleaned.isEmpty() || cleaned.length > 8192 || cleaned.length % 2 != 0 ||
+        cleaned.any { it !in "0123456789abcdefABCDEF" }) return null
+    return cleaned.chunked(2).map { it.toInt(16) }
+}
+
+private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.number(key: String, default: Double): Double? =
+    if (!containsKey(key)) default else string(key)?.toDoubleOrNull()?.takeIf(Double::isFinite)
+

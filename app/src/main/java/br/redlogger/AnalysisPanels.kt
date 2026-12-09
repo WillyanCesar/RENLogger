@@ -1,0 +1,109 @@
+package br.redlogger
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.util.Locale
+
+@Composable
+internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
+    var show by remember(key) { mutableStateOf(false) }
+    TextButton(onClick = { show = true }) { Text("Examinar leituras DDT") }
+    if (!show) return
+    var reader by remember(key) { mutableStateOf<DdtReader?>(null) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<DdtRead?>(null) }
+    var input by remember(selected) { mutableStateOf("") }
+    var readings by remember(selected, input) { mutableStateOf<List<DdtReading>>(emptyList()) }
+    var decodeError by remember(selected, input) { mutableStateOf<String?>(null) }
+    LaunchedEffect(key) {
+        try { reader = open(key) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (e: Exception) { error = e.message ?: "Falha ao abrir a defini��o" }
+    }
+    AlertDialog(onDismissRequest = { show = false },
+        title = { Text(selected?.name ?: "Leituras DDT offline") },
+        text = {
+            val request = selected
+            if (request != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    TechnicalText("Requisi��o ${request.requestHex}")
+                    OutlinedTextField(value = input, onValueChange = { if (it.length <= 12000) input = it },
+                        label = { Text("Resposta hexadecimal capturada") }, minLines = 2, maxLines = 3)
+                    Button(onClick = {
+                        runCatching { checkNotNull(reader).decode(request, input) }
+                            .onSuccess { readings = it; decodeError = null }
+                            .onFailure { decodeError = it.message; readings = emptyList() }
+                    }, enabled = input.isNotBlank()) { Text("Decodificar") }
+                    decodeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(readings) { reading ->
+                            Text(reading.name)
+                            TechnicalText(reading.value?.let { "$it ${reading.unit}".trimEnd() } ?: "Indispon�vel")
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    if (reader == null) Text(error ?: "Carregando defini��o.") else {
+                        OutlinedTextField(value = query, onValueChange = { query = it },
+                            label = { Text("Buscar por nome ou requisi��o") }, singleLine = true)
+                        val choices = remember(reader, query) { reader?.reads.orEmpty().filter {
+                            it.name.contains(query.trim(), true) || it.requestHex.contains(query.trim(), true)
+                        } }
+                        Text("${choices.size} leituras encontradas")
+                        LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                            items(choices) { read ->
+                                TextButton(onClick = { selected = read }) {
+                                    Text("${read.requestHex} � ${read.name}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { show = false }) { Text("Fechar") } },
+        dismissButton = { if (selected != null) TextButton(onClick = { selected = null }) { Text("Voltar") } })
+}
+
+@Composable
+internal fun SessionStatistics(review: SessionReview, baseline: Pair<SavedSession, SessionReview>?) {
+    var detail by remember(review) { mutableStateOf(false) }
+    Text("Dura��o � ${review.durationMs / 1000} s")
+    if (baseline != null) {
+        Text("Refer�ncia � ${sessionDate.format(baseline.first.updatedAt)} � ${baseline.second.source}")
+        if (baseline.second.source != review.source) Text("As sess�es t�m origens diferentes.")
+    }
+    TextButton(onClick = { detail = !detail }) {
+        Text(if (detail) "Ocultar estat�sticas" else "Ver estat�sticas da sess�o")
+    }
+    if (!detail) return
+    for (signal in signals) {
+        val current = review.statistics[signal.pid]
+        val previous = baseline?.second?.statistics?.get(signal.pid)
+        if (current == null && previous == null) continue
+        HorizontalDivider()
+        Text("${signal.name} � ${signal.definition.unit}", style = MaterialTheme.typography.titleSmall)
+        if (current != null) {
+            TechnicalText("M�n. ${formatted(current.minimum)}   M�d. ${formatted(current.average)}   M�x. ${formatted(current.maximum)}")
+            Text("${current.valid} v�lidas � ${current.invalid} indispon�veis")
+        } else Text("Sinal ausente nesta sess�o")
+        if (baseline != null) {
+            val now = current?.average
+            val before = previous?.average
+            val delta = if (now != null && before != null) now - before else null
+            TechnicalText("M�dia ref. ${formatted(before)}   Dif. ${formatted(delta)}")
+        }
+    }
+}
+
+private fun formatted(value: Double?): String =
+    value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: "-"
+
