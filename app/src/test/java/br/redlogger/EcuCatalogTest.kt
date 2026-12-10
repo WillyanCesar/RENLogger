@@ -24,14 +24,15 @@ class EcuCatalogTest {
                 zip.closeEntry()
             }
             add("db.json", """{"a.json":$row,"b.json":$row,"missing.json":$row}""")
-            add("a.json", obd)
-            add("a.json.layout", "{}")
+            add("08_Carroceria_Acesso_Portas_Bancos_e_Energia/BCM/a.json", obd)
+            add("08_Carroceria_Acesso_Portas_Bancos_e_Energia/BCM/a.json.layout", "{}")
             add("b.json", obd)
         }
         val archive = EcuArchive(file)
         val modules = archive.modules()
         assertEquals(3, modules.size)
-        assertEquals(setOf("Carroceria e conforto"), modules.map { it.category }.toSet())
+        assertEquals(setOf("08_Carroceria_Acesso_Portas_Bancos_e_Energia"), modules.map { it.category }.toSet())
+        assertEquals("{}", archive.entry("a.json.layout"))
         assertEquals(listOf("a.json"), modules.filter { it.available }.map { it.filename })
         assertFalse(modules.single { it.filename == "missing.json" }.hasDefinition)
         assertTrue(includeUnavailableModules(modules).any { it.name == "ABS/ESP" && !it.available })

@@ -1,7 +1,6 @@
 package br.redlogger
 
 import android.content.Context
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -35,31 +34,41 @@ import java.nio.file.StandardCopyOption
 import java.util.zip.ZipFile
 
 internal class EcuArchive(private val file: File) {
+    private fun ZipFile.organizedEntries() = entries().asSequence()
+        .filter { it.name.matches(Regex("[0-9]{2}_[^/]+/[^/]+/[^/]+\\.json(?:\\.layout)?")) }
+        .groupBy { it.name.substringAfterLast('/') }
+
+    private fun ZipFile.locate(name: String, organized: Map<String, List<java.util.zip.ZipEntry>>) =
+        getEntry(name) ?: organized[name]?.singleOrNull()
+
     fun modules(): List<CatalogModule> = ZipFile(file).use { zip ->
         val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
+        val organized = zip.organizedEntries()
         index.mapNotNull { (name, value) ->
             if (!name.endsWith(".json", ignoreCase = true)) return@mapNotNull null
             val row = value as? JsonObject ?: return@mapNotNull null
             fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
             CatalogModule(name, field("ecuname").ifBlank { name.removeSuffix(".json") },
                 field("group").ifBlank { "Outros" }, field("protocol"), field("address"),
-                zip.getEntry(name) != null, zip.getEntry("$name.layout") != null, row.ecuIdentities())
+                zip.locate(name, organized) != null, zip.locate("$name.layout", organized) != null, row.ecuIdentities())
         }.sortedBy { it.name.lowercase() }.also { require(it.isNotEmpty()) { "Catálogo vazio" } }
     }
 
     fun injectionMatches(identity: RenaultIdentity): List<String> = ZipFile(file).use { zip ->
         val index = Json.parseToJsonElement(zip.readEntry("db.json")).jsonObject
-        matchInjectionDefinitions(index, identity).filter { zip.getEntry(it) != null }
+        val organized = zip.organizedEntries()
+        matchInjectionDefinitions(index, identity).filter { zip.locate(it, organized) != null }
     }
 
     suspend fun scanTargets(modules: List<CatalogModule>): List<EcuScanTarget> {
         val scanContext = currentCoroutineContext()
         return ZipFile(file).use { zip ->
+            val organized = zip.organizedEntries()
             modules.asSequence()
                 .filter { it.hasDefinition && it.protocol.equals("CAN", ignoreCase = true) }
                 .mapNotNull { module ->
                     scanContext.ensureActive()
-                    val entry = zip.getEntry(module.filename) ?: return@mapNotNull null
+                    val entry = zip.locate(module.filename, organized) ?: return@mapNotNull null
                     val header = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { reader ->
                         val prefix = StringBuilder()
                         val buffer = CharArray(8192)
@@ -90,7 +99,7 @@ internal class EcuArchive(private val file: File) {
     fun entry(name: String): String = ZipFile(file).use { it.readEntry(name) }
 
     private fun ZipFile.readEntry(name: String): String {
-        val entry = getEntry(name) ?: error("Arquivo ausente no pacote: $name")
+        val entry = getEntry(name) ?: locate(name, organizedEntries()) ?: error("Arquivo ausente no pacote: $name")
         val limit = 32 * 1024 * 1024
         require(entry.size in 0..limit.toLong()) { "Arquivo DDT acima do limite de tamanho" }
         return getInputStream(entry).use {
@@ -107,11 +116,11 @@ internal class EcuArchive(private val file: File) {
     }
 }
 
-private fun importArchive(context: Context, uri: Uri, destination: File): List<CatalogModule> {
+private suspend fun installEcuArchive(context: Context, destination: File,
+    write: suspend (java.io.OutputStream) -> Unit): List<CatalogModule> {
     val staging = File.createTempFile("ecu-", ".zip", context.filesDir)
     try {
-        val input = context.contentResolver.openInputStream(uri) ?: error("ZIP indisponível")
-        input.use { source -> staging.outputStream().use { source.copyTo(it) } }
+        staging.outputStream().use { write(it) }
         val validated = EcuArchive(staging).modules()
         Files.move(staging.toPath(), destination.toPath(),
             StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -184,13 +193,14 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
             busy = false
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && !busy) {
+    var showPrivate by remember { mutableStateOf(false) }
+    fun replaceCatalog(write: suspend (java.io.OutputStream) -> Unit) {
+        if (!busy && !scanning && !state.recording) {
             busy = true
             error = null
             scope.launch {
                 try {
-                    modules = withContext(Dispatchers.IO) { importArchive(context, uri, archiveFile) }
+                    modules = withContext(Dispatchers.IO) { installEcuArchive(context, archiveFile, write) }
                     selected = null
                     group = null
                     model.clearRenault()
@@ -208,6 +218,16 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                 }
             }
         }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) replaceCatalog { output ->
+            val input = context.contentResolver.openInputStream(uri) ?: error("ZIP indisponível")
+            input.use { it.copyTo(output) }
+        }
+    }
+    if (showPrivate) PrivateEcuDialog(onClose = { showPrivate = false }) { token, password ->
+        showPrivate = false
+        replaceCatalog { output -> downloadPrivateEcu(token, password, output) }
     }
     val sections = remember(visible) { visible.groupBy(CatalogModule::category).toSortedMap() }
     val matchedFiles = remember(scanResults) {
@@ -263,6 +283,9 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
             Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
                 enabled = !busy && !scanning && !state.recording) {
                 Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
+            }
+            OutlinedButton(onClick = { showPrivate = true }, enabled = !busy && !scanning && !state.recording) {
+                Text("Baixar base privada")
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

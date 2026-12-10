@@ -1,8 +1,6 @@
 package br.redlogger
 
 import kotlinx.serialization.json.JsonObject
-import java.text.Normalizer
-import java.util.Locale
 
 internal data class CatalogModule(
     val filename: String,
@@ -18,27 +16,6 @@ internal data class CatalogModule(
     val available get() = hasDefinition && hasLayout
 }
 
-private fun ecuCategory(group: String): String {
-    val key = Normalizer.normalize(group.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
-    return when {
-        key == "can" || key.startsWith("gateway") -> "Rede CAN e gateways"
-        key.contains("inject") || key.startsWith("ecm") || key.contains("injection") -> "Motor e injeção"
-        key.startsWith("abs") || key.contains("frein") || key.startsWith("esp") -> "Freios e estabilidade"
-        key.contains("airbag") || key == "srs" || key == "securite" -> "Segurança"
-        key.contains("direction") || key.startsWith("eps") || key.startsWith("gep") -> "Direção e chassi"
-        key.startsWith("bva") || key.startsWith("tcm") || key.contains("transmission") -> "Transmissão"
-        key.contains("tableau") || key == "tdb" || key.contains("instrument") -> "Painel e instrumentos"
-        key.startsWith("bcm") || key.startsWith("uch") || key.startsWith("usm") || key.contains("carrosserie") -> "Carroceria e conforto"
-        key.contains("parking") || key == "avm" || key.contains("stationnement") -> "Estacionamento"
-        key.contains("audio") || key.contains("navigation") || key.contains("multimedia") -> "Multimídia"
-        key.contains("hvac") || key.contains("climat") -> "Climatização"
-        key.startsWith("adas") || key == "acc" || key == "fcam" -> "Assistência à condução"
-        key.contains("hev") || key.contains("batterie") || key.contains("evc") -> "Energia e híbridos"
-        else -> group
-    }
-}
-
 private val referenceGroups = listOf(
     "Injection" to "Injeção eletrônica",
     "BCM" to "Central de carroceria (BCM/UCH)",
@@ -50,9 +27,9 @@ private val referenceGroups = listOf(
     "HVAC" to "Controle da climatização",
     "Audio" to "Multimídia",
     "Aide au parking" to "Assistência de estacionamento",
-    "Gateway" to "Gateway CAN",
+    "GATEWAY" to "Gateway CAN",
     "ADAS" to "Assistência à condução",
-    "(HEV)" to "Gerenciamento de bateria"
+    "LBC (HEV)" to "Gerenciamento de bateria"
 )
 
 internal fun includeUnavailableModules(modules: List<CatalogModule>): List<CatalogModule> {
