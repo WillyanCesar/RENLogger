@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
                                     back = { destination = Destination.Home })
                                 Destination.Ecus -> Ecus(state)
                                 Destination.Diagnostics -> Diagnostics(state)
-                                Destination.Logs -> Logs(state)
+                                Destination.Logs -> Logs(state, selectedVehicle)
                                 Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode)
                             }
                         }
@@ -299,8 +299,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Logs(state: LoggerState) {
-        var baseline by remember { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
+    private fun Logs(state: LoggerState, vehicle: VehicleProfile) {
+        var legacy by rememberSaveable { mutableStateOf(false) }
+        val sessions = state.sessions.filter { it.vehicleId == if (legacy) null else vehicle.id }
+        var baseline by remember(vehicle.id) { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
         Page("Logs", "Gravação, histórico e exportação") {
             item {
                 Panel("Gravação") {
@@ -315,15 +317,21 @@ class MainActivity : ComponentActivity() {
                         if (state.watches.isNotEmpty()) {
                             Text("${state.watches.size} parâmetros DDT em ${state.watches.map { it.ecu.target }.distinct().size} módulos junto com OBD-II")
                         }
-                        Button(onClick = model::startRecording, enabled = state.status.startsWith("Monitorando")) {
+                        Button(onClick = { model.startRecording(vehicle) }, enabled = state.status.startsWith("Monitorando")) {
                             Text("Gravar sessão")
                         }
                         if (!state.running) Text("Inicie uma aquisição para gravar.")
                     }
                 }
             }
-            if (state.sessions.isEmpty()) item { Text("Nenhuma sessão gravada.") }
-            items(state.sessions, key = { it.id }) { session ->
+            item {
+                Text(if (legacy) "Sem veículo associado" else vehicle.name)
+                TextButton(onClick = { legacy = !legacy; baseline = null }) {
+                    Text(if (legacy) "Ver histórico do veículo" else "Ver gravações sem veículo")
+                }
+            }
+            if (sessions.isEmpty()) item { Text("Nenhuma sessão gravada.") }
+            items(sessions, key = { it.id }) { session ->
                 Panel(sessionDate.format(session.updatedAt)) {
                     TextButton(onClick = { model.review(session) }) { Text("Analisar sessão") }
                     if (state.reviewing == session.id) {

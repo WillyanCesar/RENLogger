@@ -238,11 +238,14 @@ internal class LoggerModel(private val app: Application) {
         mutable.update { it.copy(phase = phase, markerQueued = true) }
     }
 
-    fun startRecording() {
+    private var recordingVehicle: VehicleProfile? = null
+
+    fun startRecording(vehicle: VehicleProfile) {
         if (!state.value.status.startsWith("Monitorando") || state.value.recording || ddtJob != null) return
         runCatching {
             staging.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n")
             rows = 0
+            recordingVehicle = vehicle
             mutable.update { it.copy(recording = true, recordingStartedAt = SystemClock.elapsedRealtime(), phase = "", message = "") }
             if (state.value.source != "Simulação") {
                 app.startForegroundService(Intent(app, RecordingService::class.java))
@@ -259,8 +262,9 @@ internal class LoggerModel(private val app: Application) {
         if (!state.value.recording) return
         marker = null
         runCatching {
-            if (rows > 0) archive.commit(staging) else staging.delete()
+            if (rows > 0) archive.commit(staging, checkNotNull(recordingVehicle).id) else staging.delete()
         }.onFailure { report(it) }
+        recordingVehicle = null
         mutable.update { it.copy(recording = false, markerQueued = false, recordingStartedAt = null, sessions = archive.list()) }
         if (state.value.source != "Simulação") app.stopService(Intent(app, RecordingService::class.java))
     }
