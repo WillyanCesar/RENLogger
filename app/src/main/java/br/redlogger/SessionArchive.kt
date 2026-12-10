@@ -7,6 +7,10 @@ import java.time.Instant
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 
 internal data class SavedSession(val id: String, val updatedAt: Instant, val vehicleId: String? = null)
 
@@ -28,8 +32,31 @@ internal class SessionArchive(private val directory: File, private val legacy: F
 
     fun review(id: String): SessionReview = resolve(id).bufferedReader().use(::readSessionReview)
 
-    suspend fun playback(id: String, position: Long): PlaybackWindow =
-        resolve(id).bufferedReader().use { readPlaybackWindow(it, position) }
+    fun playback(id: String, positions: Flow<Long>): Flow<PlaybackWindow> = flow {
+        val file = resolve(id)
+        val recent = LinkedHashMap<Long, PlaybackWindow>(8, 0.75f, true)
+        var reader: java.io.BufferedReader? = null
+        var cursor: PlaybackCursor? = null
+        try {
+            positions.collect { start ->
+                val window = recent[start] ?: run {
+                    val source = cursor?.takeIf { start >= it.nextStart } ?: run {
+                        reader?.close()
+                        val opened = file.bufferedReader()
+                        reader = opened
+                        PlaybackCursor(opened).also { cursor = it }
+                    }
+                    source.window(start).also {
+                        recent[start] = it
+                        if (recent.size > 8) recent.remove(recent.keys.first())
+                    }
+                }
+                emit(window)
+            }
+        } finally {
+            reader?.close()
+        }
+    }.flowOn(Dispatchers.IO)
 
     private fun resolve(id: String): File = if (id == legacy.name) legacy else {
             require(id.matches(archiveName)) { "Sessão inválida" }

@@ -10,19 +10,22 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
 
 @Composable
-internal fun SessionPlayer(duration: Long, load: suspend (Long) -> PlaybackWindow, close: () -> Unit) {
+internal fun SessionPlayer(duration: Long, load: (Flow<Long>) -> Flow<PlaybackWindow>, close: () -> Unit) {
     var position by remember { mutableLongStateOf(0L) }
     var preview by remember { mutableStateOf<Float?>(null) }
     var speed by remember { mutableIntStateOf(1) }
     var playing by remember { mutableStateOf(false) }
     var window by remember { mutableStateOf<PlaybackWindow?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
     val start = position / playbackWindowMs * playbackWindowMs
-    LaunchedEffect(start) {
+    LaunchedEffect(retry) {
         error = null
-        try { window = load(start) }
+        try { load(snapshotFlow { position / playbackWindowMs * playbackWindowMs }.conflate()).collect { window = it } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "Erro ao abrir a gravação"; playing = false }
     }
@@ -62,6 +65,7 @@ internal fun SessionPlayer(duration: Long, load: suspend (Long) -> PlaybackWindo
                     TextButton(onClick = close) { Text("Fechar") }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (error != null) TextButton(onClick = { retry++ }) { Text("Tentar novamente") }
                 if (current == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val frame = samples.maxByOrNull { it.time }
                 frame?.phase?.takeIf(String::isNotBlank)?.let { Text(it) }

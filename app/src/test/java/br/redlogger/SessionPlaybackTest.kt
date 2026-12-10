@@ -22,5 +22,13 @@ class SessionPlaybackTest {
         assertEquals(listOf(10_000L, 10_200L), next.rows.map { it.time })
         assertEquals("Marca, 1", next.rows.first().event)
         assertFalse(next.rows.last().value.valid)
+        read().use { reader ->
+            val cursor = PlaybackCursor(reader)
+            assertEquals(start, cursor.window(0))
+            assertEquals(next, cursor.window(10_000))
+            val end = cursor.window(20_000)
+            assertEquals("850", end.rows.single().value.value)
+            assertEquals(2, end.previous.size)
+        }
     }
 }

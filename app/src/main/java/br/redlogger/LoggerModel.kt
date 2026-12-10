@@ -288,8 +288,8 @@ internal class LoggerModel(private val app: Application) {
     suspend fun openDdt(key: String): DdtReader =
         catalogLock.withLock { withContext(Dispatchers.IO) { catalog.reader(key) } }
 
-    suspend fun playback(session: SavedSession, position: Long): PlaybackWindow =
-        withContext(Dispatchers.IO) { archive.playback(session.id, position) }
+    fun playback(session: SavedSession, positions: kotlinx.coroutines.flow.Flow<Long>) =
+        archive.playback(session.id, positions)
 
     suspend fun openDdtLayout(layoutKey: String, definitionKey: String?): DdtWorkspace =
         catalogLock.withLock { withContext(Dispatchers.IO) { catalog.workspace(layoutKey, definitionKey) } }
