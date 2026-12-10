@@ -68,6 +68,12 @@ internal fun SessionPlayer(duration: Long, load: suspend (Long) -> PlaybackWindo
                 val markers = current?.rows.orEmpty().filter { it.time <= position && it.event.isNotBlank() }
                 markers.lastOrNull()?.event?.let { Text(it) }
                 LazyColumn(Modifier.weight(1f)) {
+                    item {
+                        SessionPlaybackChart(current, position, duration) { target ->
+                            playing = false
+                            position = target
+                        }
+                    }
                     items(samples, key = { "${it.key.first.length}:${it.key.first}${it.key.second}" }) { row ->
                         ListItem(headlineContent = { Text(row.value.label) }, supportingContent = { Text(row.key.first) },
                             trailingContent = { Text(if (row.value.valid && row.value.value.isNotBlank())
