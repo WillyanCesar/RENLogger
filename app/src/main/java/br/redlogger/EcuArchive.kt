@@ -170,6 +170,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
             scanStatus = "Varredura interrompida. Verifique a conexão Bluetooth."
         }
     }
+    var expandedGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val catalog = remember(modules) { includeUnavailableModules(modules) }
     val groups = remember(catalog) { catalog.map { it.category }.distinct().sorted() }
     val visible = remember(catalog, query, group, favoritesOnly, favorites, candidates) {
@@ -225,11 +226,13 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
             input.use { it.copyTo(output) }
         }
     }
-    if (showPrivate) PrivateEcuDialog(onClose = { showPrivate = false }) { token, password ->
+    if (showPrivate) PrivateEcuDialog(onClose = { showPrivate = false }) { password ->
         showPrivate = false
-        replaceCatalog { output -> downloadPrivateEcu(token, password, output) }
+        replaceCatalog { output -> downloadEcuCatalog(password, output) }
     }
-    val sections = remember(visible) { visible.groupBy(CatalogModule::category).toSortedMap() }
+    val sections = remember(visible) { visible.groupBy(CatalogModule::category).toSortedMap().mapValues { (_, rows) ->
+        rows.groupBy(CatalogModule::group).toSortedMap()
+    } }
     val matchedFiles = remember(scanResults) {
         scanResults.flatMap(EcuScanResult::matches).map(CatalogModule::filename).toSet()
     }
@@ -285,7 +288,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                 Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
             }
             OutlinedButton(onClick = { showPrivate = true }, enabled = !busy && !scanning && !state.recording) {
-                Text("Baixar base privada")
+                Text("Baixar base ECU")
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -339,7 +342,8 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                 }
             }
         }
-            sections.forEach { (category, entries) ->
+            sections.forEach { (category, subcategories) ->
+                val entries = subcategories.values.flatten()
                 val open = category in expanded || group == category || query.isNotBlank() || favoritesOnly || candidates != null
                 item(key = "category:$category") {
                     OutlinedCard(onClick = {
@@ -353,7 +357,17 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                         )
                     }
                 }
-                if (open) items(entries, key = { it.filename }) { entry ->
+                if (open) subcategories.forEach { (subcategory, modulesInGroup) ->
+                    val groupKey = "subcategory:$category:$subcategory"
+                    val subgroupOpen = groupKey in expandedGroups || query.isNotBlank() || favoritesOnly || candidates != null
+                    item(key = groupKey) {
+                        TextButton(onClick = {
+                            expandedGroups = if (groupKey in expandedGroups) expandedGroups - groupKey else expandedGroups + groupKey
+                        }, modifier = Modifier.padding(start = LoggerSpace.medium)) {
+                            Text("${if (subgroupOpen) "▾" else "▸"} $subcategory · ${modulesInGroup.size}")
+                        }
+                    }
+                    if (subgroupOpen) items(modulesInGroup, key = { it.filename }) { entry ->
                 OutlinedCard(onClick = { selected = entry }, enabled = !busy && !scanning && (entry.available || entry.filename in matchedFiles),
                     modifier = Modifier.fillMaxWidth()) {
                     ListItem(
@@ -395,6 +409,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                 }
             }
         }
+            }
     }
 
     if (showResults) {
