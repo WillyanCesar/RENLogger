@@ -301,6 +301,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Logs(state: LoggerState, vehicle: VehicleProfile) {
         var legacy by rememberSaveable { mutableStateOf(false) }
+        var playback by remember { mutableStateOf<Pair<SavedSession, Long>?>(null) }
+        playback?.let { (session, duration) ->
+            SessionPlayer(duration, { model.playback(session, it) }, { playback = null })
+        }
         val sessions = state.sessions.filter { it.vehicleId == if (legacy) null else vehicle.id }
         var baseline by remember(vehicle.id) { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
         Page("Logs", "Gravação, histórico e exportação") {
@@ -339,6 +343,7 @@ class MainActivity : ComponentActivity() {
                         if (review == null) Text("Lendo sessão…") else {
                             Text("${review.source} · ${review.count} amostras")
                             review.ddtCounts.forEach { (name, count) -> Text("$name · $count amostras") }
+                            OutlinedButton(onClick = { playback = session to review.durationMs }) { Text("Reproduzir sessão") }
                             OxygenChart(review.tail)
                             review.markers.forEach { Text(it) }
                             SessionStatistics(review, baseline?.takeUnless { it.first.id == session.id })

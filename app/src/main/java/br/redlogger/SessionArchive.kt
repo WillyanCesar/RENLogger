@@ -28,6 +28,9 @@ internal class SessionArchive(private val directory: File, private val legacy: F
 
     fun review(id: String): SessionReview = resolve(id).bufferedReader().use(::readSessionReview)
 
+    suspend fun playback(id: String, position: Long): PlaybackWindow =
+        resolve(id).bufferedReader().use { readPlaybackWindow(it, position) }
+
     private fun resolve(id: String): File = if (id == legacy.name) legacy else {
             require(id.matches(archiveName)) { "Sessão inválida" }
             File(directory, id)

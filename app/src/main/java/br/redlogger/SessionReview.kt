@@ -80,7 +80,7 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
         (end - (start ?: end)).coerceAtLeast(0), statistics.mapValues { it.value.result() }, ddtCounts)
 }
 
-private fun readCsvRecord(reader: BufferedReader): List<String>? {
+internal fun readCsvRecord(reader: BufferedReader): List<String>? {
     val fields = mutableListOf<String>()
     val field = StringBuilder()
     var quoted = false
