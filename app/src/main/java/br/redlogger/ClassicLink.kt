@@ -20,16 +20,24 @@ internal class ClassicLink(device: BluetoothDevice) : ElmLink {
     override suspend fun exchange(command: String): String = blocking(10_000) {
         socket.outputStream.write((command + "\r").toByteArray(Charsets.US_ASCII))
         socket.outputStream.flush()
-        buildString {
+        val raw = buildString {
             val input = socket.inputStream
             while (length < 8192) {
                 val byte = input.read()
                 check(byte >= 0) { "Bluetooth desconectado" }
-                if (byte == '>'.code) return@buildString
+                if (byte == '>'.code) {
+                    // Some adapters send an idle prompt when the socket opens.
+                    if (isBlank()) {
+                        clear()
+                        continue
+                    }
+                    return@buildString
+                }
                 append(byte.toChar())
             }
             error("Resposta ELM excedeu o limite")
         }
+        elmReply(command, raw)
     }
 
     private suspend fun <T> blocking(ms: Long, action: () -> T): T = withTimeout(ms) {

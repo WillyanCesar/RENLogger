@@ -26,14 +26,24 @@ internal interface ElmLink : AutoCloseable {
     suspend fun exchange(command: String): String
 }
 
+internal fun elmReply(command: String, raw: String): String {
+    val lines = raw.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+    return lines.dropWhile { it.filterNot(Char::isWhitespace).equals(command, ignoreCase = true) }
+        .joinToString("\n")
+}
+
 internal class Obd(private val link: ElmLink) {
     suspend fun setup(): String {
-        val reset = link.exchange("ATZ")
+        val reset = elmReply("ATZ", link.exchange("ATZ"))
         check(reset.isNotBlank()) { "Adaptador sem identificação" }
         for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATSH7E0", "ATCRA7E8")) {
-            check(link.exchange(command).trim() == "OK") { "Adaptador recusou $command" }
+            val response = elmReply(command, link.exchange(command))
+            check(response.equals("OK", ignoreCase = true)) {
+                val details = response.replace("\n", " / ").take(120).ifEmpty { "resposta vazia" }
+                "Adaptador recusou $command ($details)"
+            }
         }
-        return link.exchange("ATI").trim()
+        return elmReply("ATI", link.exchange("ATI")).ifBlank { reset }
     }
 
     suspend fun discover(): Set<Int> {

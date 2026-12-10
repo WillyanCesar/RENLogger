@@ -15,6 +15,28 @@ class DiagnosticTest {
         assertEquals(listOf("P0420"), obd.faults().first)
     }
 
+    @Test fun acceptsEchoedAtCommandsAndNormalizesCase() = runBlocking {
+        val link = object : ElmLink {
+            override suspend fun exchange(command: String) = when (command) {
+                "ATZ" -> "ATZ\r\nELM327 v1.5\r"
+                "ATI" -> "ati\rELM327 v1.5\r"
+                else -> "$command\r\n ok \r"
+            }
+            override fun close() = Unit
+        }
+        assertEquals("ELM327 v1.5", Obd(link).setup())
+        assertEquals("410C1AF8", elmReply("010C", "01 0c\r\n410C1AF8\r"))
+    }
+
+    @Test fun keepsAdapterErrorInSetupMessage() {
+        val link = object : ElmLink {
+            override suspend fun exchange(command: String) = if (command == "ATZ") "ELM327" else "$command\r?\r"
+            override fun close() = Unit
+        }
+        val failure = assertThrows(IllegalStateException::class.java) { runBlocking { Obd(link).setup() } }
+        assertEquals("Adaptador recusou ATE0 (?)", failure.message)
+    }
+
     @Test fun invalidResponseIsNotZero() = runBlocking {
         val link = object : ElmLink {
             override suspend fun exchange(command: String) = "NO DATA"
