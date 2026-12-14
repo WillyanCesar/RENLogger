@@ -3,7 +3,9 @@ package br.redlogger
 import kotlinx.serialization.json.*
 
 internal data class DdtDisplay(val name: String, val request: String)
-internal data class DdtAction(val label: String, val requests: List<String>)
+internal data class DdtAction(val label: String, val steps: List<WorkshopStep>) {
+    val requests: List<String> get() = steps.map(WorkshopStep::name)
+}
 internal data class DdtScreen(
     val name: String,
     val labels: List<String>,
@@ -35,7 +37,12 @@ internal fun parseDdtLayout(root: JsonObject): DdtLayout {
             screen.children("inputs").inLayoutOrder("rect").mapNotNull(::display),
             screen.children("buttons").inLayoutOrder("rect").mapNotNull { button ->
                 val title = button.text("text")?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                DdtAction(title, button.childRequests("send"))
+                val steps = (button["send"] as? JsonArray).orEmpty().map { raw ->
+                    val step = raw as? JsonObject
+                    WorkshopStep(step?.text("RequestName").orEmpty(),
+                        if (step == null) null else if ("Delay" in step) step.text("Delay")?.toLongOrNull() else 0L)
+                }
+                DdtAction(title, steps)
             },
             screen.childRequests("presend")
         )

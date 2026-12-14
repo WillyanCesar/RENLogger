@@ -43,6 +43,6 @@ class DdtValuesTest {
         assertFalse(DdtSection.Resets.matches("Menu", basic))
         assertTrue(DdtSection.Resets.matches("Réinitialisation", basic))
         assertTrue(DdtSection.Resets.matches("Menu",
-            basic.copy(actions = listOf(DdtAction("Appliquer", listOf("ECU_RESET_EEPROM"))))))
+            basic.copy(actions = listOf(DdtAction("Appliquer", listOf(WorkshopStep("ECU_RESET_EEPROM", 0)))))))
     }
 }
