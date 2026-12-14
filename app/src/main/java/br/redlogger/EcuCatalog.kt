@@ -40,13 +40,16 @@ internal fun includeUnavailableModules(modules: List<CatalogModule>): List<Catal
     }
 }
 
-internal fun catalogCanTarget(module: CatalogModule, metadata: JsonObject): DdtCanTarget? {
+internal fun catalogCanTarget(module: CatalogModule, metadata: JsonObject,
+    protocol: ElmProtocol = ElmProtocol.CAN_11_500): DdtCanTarget? {
     if (!metadata.identText("protocol").equals("CAN", true) ||
         !metadata.identText("funcaddr").equals(module.address, true)) return null
     // Some CAN definitions in the archive retain the legacy 10400 default.
     val rate = metadata.identText("baudrate")
-    if (rate != null && rate !in setOf("500000", "10400")) return null
+    if (rate != protocol.baudRate &&
+        !(protocol.baudRate == "500000" && rate in setOf(null, "10400"))) return null
     return DdtCanTarget.from(DdtEntry(module.filename, "", protocol = "CAN",
         tx = metadata.identText("send_id"), rx = metadata.identText("recv_id")))
-        ?.takeUnless { it.tx == "000" || it.rx == "000" }
+        ?.takeIf { it.tx.length == protocol.canIdLength && it.tx.any { ch -> ch != '0' } &&
+            it.rx.any { ch -> ch != '0' } }
 }

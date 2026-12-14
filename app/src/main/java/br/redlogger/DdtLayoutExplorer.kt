@@ -7,8 +7,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
@@ -131,6 +137,7 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     section: DdtSection? = null
 ) {
     val scope = rememberCoroutineScope()
+    var workshopAction by remember { mutableStateOf<DdtAction?>(null) }
     var fetching by remember { mutableStateOf(false) }
     var decimalRaw by remember { mutableStateOf(false) }
     val captures = remember { mutableStateMapOf<DdtRead, String>() }
@@ -145,6 +152,53 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     var payload by remember { mutableStateOf("") }
     var decodeError by remember { mutableStateOf<String?>(null) }
     val initialNames = (screen.displays.map { it.request } + screen.startup).filter(String::isNotBlank).distinct()
+    val screenReads = initialNames.mapNotNull(workspace::read)
+    var dumpStatus by remember { mutableStateOf("") }
+    var dumpBusy by remember { mutableStateOf(false) }
+    val resolver = LocalContext.current.contentResolver
+    val importDump = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            dumpBusy = true
+            try {
+                val dump = withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.openInputStream(uri)).use { stream ->
+                        parseDdtDump(stream.readBackupText())
+                    }
+                }
+                val compatible = screenReads.mapNotNull { read ->
+                    dump[read.requestHex]?.takeIf { it.length >= read.minimum * 2 }?.let { read to it }
+                }.toMap()
+                val changed = compatible.count { (read, raw) -> captures[read]?.let { it != raw } == true }
+                captures.putAll(compatible)
+                dumpStatus = "${compatible.size} respostas importadas · $changed diferentes das capturas anteriores"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                dumpStatus = error.message ?: "Falha ao importar dump"
+            } finally {
+                dumpBusy = false
+            }
+        }
+    }
+    val exportDump = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            dumpBusy = true
+            try {
+                val text = encodeDdtDump(captures.toMap())
+                require(text.isNotBlank()) { "Nenhuma resposta compatível para exportar" }
+                withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                }
+                dumpStatus = "Dump exportado."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                dumpStatus = error.message ?: "Falha ao exportar dump"
+            } finally {
+                dumpBusy = false
+            }
+        }
+    }
     fun select(names: List<String>) {
         pending = names.mapNotNull(workspace::read)
         payload = ""
@@ -153,7 +207,7 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
         if (section == DdtSection.Resets) {
-            item { Text("Procedimento em consulta. Comandos de reset ficam indisponíveis.",
+            item { Text("Selecione uma ação para simular o procedimento.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (screen.labels.isNotEmpty()) {
@@ -188,7 +242,44 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
         }
         val readable = initialNames.filter { workspace.read(it) != null }
         if (readable.isNotEmpty()) {
-            item { Text("Capturas por requisição", style = MaterialTheme.typography.titleMedium) }
+            item {
+                Text("Capturas por requisição", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(enabled = !dumpBusy, onClick = { importDump.launch(arrayOf("text/*", "application/octet-stream")) }) {
+                    Text("Importar dump PyRen")
+                }
+                OutlinedButton(enabled = !dumpBusy && captures.isNotEmpty(), onClick = { exportDump.launch("capturas-ddt.txt") }) {
+                    Text("Exportar capturas")
+                }
+                if (connected && target != null) OutlinedButton(enabled = !dumpBusy && !fetching, onClick = {
+                    dumpBusy = true
+                    scope.launch {
+                        try {
+                            var received = 0
+                            for ((_, reads) in screenReads.take(100).groupBy { it.requestHex }) {
+                                val raw = try {
+                                    readLive(target, reads.first())
+                                } catch (_: DdtNoResponse) {
+                                    continue
+                                } catch (_: DdtResponseMismatch) {
+                                    continue
+                                }
+                                for (read in reads) if (raw.length >= read.minimum * 2) {
+                                    captures[read] = raw
+                                    received++
+                                }
+                            }
+                            dumpStatus = "$received respostas válidas capturadas nesta tela."
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            dumpStatus = error.message ?: "Captura interrompida"
+                        } finally {
+                            dumpBusy = false
+                        }
+                    }
+                }) { Text("Capturar leituras da tela") }
+                if (dumpStatus.isNotBlank()) Text(dumpStatus)
+            }
             items(readable) { name ->
                 val read = checkNotNull(workspace.read(name))
                 OutlinedCard(onClick = { select(listOf(name)) }, modifier = Modifier.fillMaxWidth()) {
@@ -208,10 +299,17 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
                 val details: @Composable () -> Unit = {
                     Column {
                         DdtItemHelp(action.label, DdtItemRole.Action)
-                        if (!canReview) Text("Execução indisponível nesta tela.")
+                        if (!canReview && section == null) Text("Execução indisponível nesta tela.")
+                        if (canReview && section != null) {
+                            TextButton(onClick = { select(action.requests) }) { Text("Abrir leituras") }
+                        }
                     }
                 }
-                if (canReview) {
+                if (section != null) {
+                    OutlinedCard(onClick = { workshopAction = action }, modifier = Modifier.fillMaxWidth()) {
+                        ListItem(headlineContent = { Text(action.label) }, supportingContent = details)
+                    }
+                } else if (canReview) {
                     OutlinedCard(onClick = { select(action.requests) }, modifier = Modifier.fillMaxWidth()) {
                         ListItem(headlineContent = { Text(action.label) }, supportingContent = details)
                     }
@@ -237,6 +335,9 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
                 }
             }
         }
+    }
+    workshopAction?.let { action ->
+        WorkshopSimulationDialog(action, workspace.reader, { workshopAction = null })
     }
     val request = pending.firstOrNull() ?: return
     fun applyResponse(input: String) {

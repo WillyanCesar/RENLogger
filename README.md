@@ -1,5 +1,11 @@
 # REN LOGGER
 
+### Scanner, capturas e relatórios
+
+- Em **Scanner**, escolha Bluetooth Classic ou informe o endereço e a porta de um adaptador Wi-Fi/TCP. A seleção de protocolo inclui detecção automática OBD-II, CAN de 11 e 29 bits a 500 ou 250 kbit/s, ISO 9141 e KWP2000. A varredura Renault DDT requer uma opção CAN explícita e uma definição compatível no catálogo. A seleção automática das sondas da injeção usa CAN de 11 bits a 500 kbit/s.
+- Nas **Telas DDT**, use **Capturar leituras da tela** para consultar as requisições compatíveis, **Exportar capturas** para gravá-las em TXT e **Importar dump PyRen** para preencher os campos offline. O arquivo usa uma linha por comando no formato `comando:resposta`. O vínculo com a definição é escolhido na tela antes da importação.
+- Em **Parâmetros e falhas**, consulte o histórico de falhas do módulo no perfil de veículo selecionado ou exporte o relatório em TXT. Em **Diagnóstico**, use **Ler VIN** para consultar o VIN em uma sessão OBD-II ativa.
+
 Aplicativo Android para investigação OBD2 e organização de bases DDT. A interface segue a identidade do REN LOGGER com Material 3, tema escuro padrão e opções de tema claro e Android. A navegação usa barra inferior em telas compactas e barra lateral quando há pelo menos 720 dp disponíveis.
 
 ## Experimentar
@@ -31,6 +37,8 @@ O app adapta a disposição ao Material 3 e usa as posições originais para ord
 
 ## Catálogo e varredura CAN
 
+A aba **ECUs** usa as categorias funcionais do catálogo e mantém a sigla original de cada módulo. A importação aceita tanto o ECU.zip original quanto o pacote organizado em pastas. Para reproduzir a organização e gerar o relatório de integridade, execute `pwsh -File scripts/Organizar-Ecus.ps1` na raiz do projeto.
+
 A aba **ECUs** agrupa as entradas por categoria. Toque no cabeçalho para ver as definições. Entradas sem arquivo de definição ou layout ficam como **Indisponível**. Há categorias de referência mesmo antes de importar o ECU.zip.
 
 Com o ECU.zip importado, o scanner Bluetooth conectado e a gravação parada, toque em **Varrer todos os módulos** ou selecione um grupo e use **Varrer categoria selecionada**. O app consulta apenas os endereços físicos CAN de 11 bits compatíveis encontrados nas definições e mostra os resultados e o total de entradas que ficaram fora da varredura. A identificação usa leituras Renault R2 e UDS, sem executar operações de escrita. Definições com o mesmo endereço físico compartilham a consulta. Se houver mais de uma correspondência exata, o usuário escolhe a definição.
@@ -45,6 +53,12 @@ Com o ECU.zip importado, o scanner Bluetooth conectado e a gravação parada, to
 6. Com a gravação parada, use **Ler falhas do módulo** em **Parâmetros e falhas**. O app usa a máscara declarada em 19 02 ou a leitura legada 17 FF 00. Exibe código, nome quando disponível e status. Os indicadores UDS consideram a máscara suportada na resposta. Um erro de comunicação ou uma lista truncada não significa ausência de falhas.
 
 A operação depende de CAN de 11 bits a 500 kbit/s, comunicação OBD-II inicial e identificação correspondente à base. Não há envio de comandos de apagamento ou escrita. Para validar em veículo, compare TX/RX, valores e falhas com uma ferramenta de referência e confira no CSV amostras intercaladas de pelo menos duas ECUs.
+
+## Simulação de procedimentos de oficina
+
+Abra **ECUs**, selecione uma definição com layout e entre em **Testes** ou **Resets**. Toque em uma ação para conferir a ordem das requisições, os intervalos declarados e os campos de entrada. Escolha a resposta simulada e toque em **Iniciar simulação**. A tela mostra o progresso e permite interromper a simulação. Requisições ausentes ou ambíguas impedem o início.
+
+A simulação roda offline, com intervalos abreviados. A execução em veículo exige validação da ECU e dos pré-requisitos de cada procedimento, além da verificação do resultado após a operação.
 
 ## Validação restante
 

@@ -211,7 +211,12 @@ class MainActivity : ComponentActivity() {
                                     hasBluetoothPermission, bluetoothEnabled, bluetoothMessage,
                                     refresh = { findDevices(requestPermission = true) },
                                     openSettings = ::openBluetoothSettings,
-                                    connect = { address -> devices.firstOrNull { it.address == address }?.let { model.start(it) } },
+                                    connect = { address, protocol -> devices.firstOrNull { it.address == address }?.let { model.start(it, protocol) } },
+                                    connectWifi = model::startWifi,
+                                    monitorBluetooth = { address, protocol, filter ->
+                                        devices.firstOrNull { it.address == address }?.let { model.monitorBluetooth(it, protocol, filter) }
+                                    },
+                                    monitorWifi = model::monitorWifi,
                                     disconnect = model::disconnect,
                                     simulate = { model.start(null); destination = Destination.Diagnostics },
                                     back = { destination = Destination.Home })
@@ -230,7 +235,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Ecus(state: LoggerState) {
         EcuCatalogScreen(
-            canScan = state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
+            canScan = state.status.startsWith("Monitorando") && state.renaultCompatible && !state.recording,
             readIdentity = model::readDdt, model = model, state = state
         )
     }
@@ -248,6 +253,7 @@ class MainActivity : ComponentActivity() {
                         val value = state.live[watch.id]
                         Text(watch.source, style = MaterialTheme.typography.labelMedium)
                         Text(watch.field)
+                        Text(watch.read.requestHex, style = MaterialTheme.typography.labelMedium)
                         TechnicalText(value?.value?.let { "$it ${value.unit}" } ?: value?.quality ?: "Aguardando leitura")
                         if (!state.recording) TextButton(onClick = { model.toggleWatch(watch) }) { Text("Remover") }
                     }
@@ -257,12 +263,14 @@ class MainActivity : ComponentActivity() {
             if (monitoring || latest.isNotEmpty()) {
                 item {
                     Panel("Sondas de oxigênio") {
+                        if (state.oxygenStatus.isNotBlank()) Text(state.oxygenStatus)
+                        state.oxygenHz?.let { TechnicalText("%.1f Hz".format(it)) }
                         OxygenChart(state.samples)
                     }
                 }
                 item {
                     Panel("Parâmetros OBD2") {
-                        signals.chunked(2).forEach { pair ->
+                        signals.filter { state.source == "Simulação" || it.pid !in 0x14..0x15 }.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
                                 pair.forEach { signal ->
                                     val sample = latest[signal]
@@ -279,6 +287,11 @@ class MainActivity : ComponentActivity() {
                 }
                 item {
                     Panel("Falhas e quadro congelado") {
+                        OutlinedButton(onClick = model::requestVehicleVin, enabled = monitoring &&
+                            state.source != "Simulação" && !state.recording && !state.vinReading) {
+                            Text(if (state.vinReading) "Consultando VIN" else "Ler VIN")
+                        }
+                        if (state.vin.isNotBlank()) TechnicalText(state.vin)
                         OutlinedButton(onClick = model::readFaults, enabled = monitoring) { Text("Ler DTCs confirmados") }
                         if (state.faults.isNotBlank()) TechnicalText(state.faults)
                         OutlinedButton(onClick = model::requestFreezeFrame, enabled = monitoring &&
@@ -393,6 +406,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item {
+                Panel("Base Renault CLIP") {
+                    ClipCatalogButton(model, state)
+                }
+            }
+            item {
                 Panel("Bases DDT") {
                     Button(onClick = { importDocuments.launch(arrayOf("*/*")) }) { Text("Importar JSON e layouts") }
                     if (state.definitions.isEmpty()) Text("Nenhuma definição importada.")
@@ -498,7 +516,10 @@ private fun OxygenChart(samples: List<Sample>) {
     val pre = if (darkChart) androidx.compose.ui.graphics.Color(0xFF56B4E9) else androidx.compose.ui.graphics.Color(0xFF005A9C)
     val post = if (darkChart) androidx.compose.ui.graphics.Color(0xFFF6AE42) else androidx.compose.ui.graphics.Color(0xFFA64500)
     val grid = MaterialTheme.colorScheme.outlineVariant
-    Text("Tensão · últimos 15 s · 0 a 1,28 V", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val minimum = minOf(0.0, visible.mapNotNull { it.value }.minOrNull() ?: 0.0)
+    val maximum = maxOf(1.28, visible.mapNotNull { it.value }.maxOrNull() ?: 1.28)
+    Text("Tensão · últimos 15 s · %.2f a %.2f V".format(minimum, maximum),
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
         Text("━ Pré-catalisador", color = pre)
         Text("┄ Pós-catalisador", color = post)
@@ -517,7 +538,7 @@ private fun OxygenChart(samples: List<Sample>) {
             for (sample in visible.filter { it.signal.pid == pid }) {
                 val point = sample.value?.let {
                     Offset(size.width * (sample.elapsedMs - begin) / 15_000,
-                        size.height * (1f - (it / 1.28).toFloat().coerceIn(0f, 1f)))
+                        size.height * (1f - ((it - minimum) / (maximum - minimum)).toFloat().coerceIn(0f, 1f)))
                 }
                 if (point != null) {
                     if (time != Long.MIN_VALUE && sample.elapsedMs - time <= 3000) {

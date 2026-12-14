@@ -60,7 +60,8 @@ internal class EcuArchive(private val file: File) {
         matchInjectionDefinitions(index, identity).filter { zip.locate(it, organized) != null }
     }
 
-    suspend fun scanTargets(modules: List<CatalogModule>): List<EcuScanTarget> {
+    suspend fun scanTargets(modules: List<CatalogModule>,
+        protocol: ElmProtocol = ElmProtocol.CAN_11_500): List<EcuScanTarget> {
         val scanContext = currentCoroutineContext()
         return ZipFile(file).use { zip ->
             val organized = zip.organizedEntries()
@@ -83,7 +84,7 @@ internal class EcuArchive(private val file: File) {
                         }
                         result
                     } ?: return@mapNotNull null
-                    val target = catalogCanTarget(module, header) ?: return@mapNotNull null
+                    val target = catalogCanTarget(module, header, protocol) ?: return@mapNotNull null
                     target to module
                 }
                 .groupBy({ it.first }, { it.second })
@@ -249,7 +250,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
         candidates = null
         scanTask = scope.launch {
             try {
-                val targets = withContext(Dispatchers.IO) { archive.scanTargets(scopeModules) }
+                val targets = withContext(Dispatchers.IO) { archive.scanTargets(scopeModules, state.protocol) }
                 scanCount = targets.size
                 skippedDefinitions = scopeModules.size - targets.flatMap(EcuScanTarget::modules).distinctBy(CatalogModule::filename).size
                 if (targets.isEmpty()) {
@@ -459,6 +460,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                     if (target != null) {
                         ModuleDiagnostics(entry, target, archive, model, state)
                     }
+                    if (entry.hasDefinition) ModuleBackupDialog(entry, archive, model, state, canScan)
                     if (entry.hasLayout) for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
                         key(section) {
                             DdtLayoutExplorer(

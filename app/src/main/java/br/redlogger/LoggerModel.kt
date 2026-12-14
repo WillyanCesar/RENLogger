@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 internal data class LoggerState(
+    val canCapture: CanCapture? = null,
     val status: String = "Desconectado",
     val loadingLocal: Boolean = true,
     val running: Boolean = false,
@@ -27,6 +28,13 @@ internal data class LoggerState(
     val reviewing: String? = null,
     val freeze: FreezeFrame? = null,
     val freezeStatus: String = "",
+    val oxygenStatus: String = "",
+    val oxygenHz: Double? = null,
+    val renaultCompatible: Boolean = false,
+    val protocol: ElmProtocol = ElmProtocol.CAN_11_500,
+    val linkStats: ElmSessionStats = ElmSessionStats(),
+    val vin: String = "",
+    val vinReading: Boolean = false,
     val recordingStartedAt: Long? = null,
     val phase: String = "",
     val scans: List<EcuScanResult> = emptyList(),
@@ -67,42 +75,195 @@ internal class LoggerModel(private val app: Application) {
         }
     }
 
-    fun start(device: BluetoothDevice?) {
+    fun start(device: BluetoothDevice?, protocol: ElmProtocol = ElmProtocol.CAN_11_500) {
+        if (device == null) start("Simulação", true, ElmProtocol.CAN_11_500) { Simulator() }
+        else start("Bluetooth SPP · ${protocol.label}", false, protocol) { ClassicLink(device) }
+    }
+
+    fun startWifi(host: String, port: Int, protocol: ElmProtocol) {
+        start("Wi-Fi/TCP · ${protocol.label}", false, protocol) { TcpElmLink(host, port) }
+    }
+
+    fun monitorBluetooth(device: BluetoothDevice, protocol: ElmProtocol, filter: String) {
+        startCanMonitor(protocol, filter) { ClassicLink(device) }
+    }
+
+    fun monitorWifi(host: String, port: Int, protocol: ElmProtocol, filter: String) {
+        startCanMonitor(protocol, filter) { TcpElmLink(host, port) }
+    }
+
+    private fun startCanMonitor(protocol: ElmProtocol, filter: String, linkFactory: () -> ElmMonitorLink) {
+        if (job != null || protocol.canIdLength == 0 ||
+            (filter.isNotEmpty() && !validCanMonitorId(filter, protocol.canIdLength))) return
+        val started = java.time.Instant.now()
+        val frames = mutableListOf<CanFrame>()
+        var dropped = 0
+        var accepting = true
+        var outcome = "Captura interrompida"
+        var endReason: String? = null
+        fun snapshot(status: String) = synchronized(frames) {
+            CanCapture(started, protocol, frames.toList(), dropped, status)
+        }
+        mutable.update { it.copy(running = true, renaultCompatible = false, status = "Preparando monitor CAN",
+            source = "Monitor CAN · ${protocol.label}", linkStats = ElmSessionStats(),
+            canCapture = snapshot("Preparando captura")) }
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                linkFactory().use { link ->
+                    link.connect()
+                    link.exchange("ATZ")
+                    val commands = listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATD1", "ATCAF0", "ATCSM1", "ATSP${protocol.mode}")
+                    for (command in commands + if (filter.isEmpty()) emptyList() else listOf("ATCRA$filter")) {
+                        check(elmReply(command, link.exchange(command)).trim().equals("OK", true)) {
+                            "O adaptador recusou $command"
+                        }
+                    }
+                    val start = SystemClock.elapsedRealtime()
+                    mutable.update { it.copy(status = "Capturando CAN em modo silencioso", canCapture = snapshot("Capturando")) }
+                    val ticker = launch {
+                        while (isActive) {
+                            delay(250)
+                            val current = snapshot("Capturando")
+                            mutable.update { it.copy(canCapture = current) }
+                        }
+                    }
+                    try {
+                        val completed = withTimeoutOrNull(20_000) {
+                            link.monitor { line ->
+                                synchronized(frames) {
+                                    val signal = line.trim().uppercase(java.util.Locale.ROOT)
+                                    when (signal) {
+                                        "ATMA" -> true
+                                        "BUFFER FULL", "BUFFERFULL" -> {
+                                            endReason = "Buffer do adaptador cheio · a captura pode ter perdas"
+                                            false
+                                        }
+                                        "STOPPED", "CAN ERROR", "CANERROR", "BUS ERROR", "BUSERROR", "?" -> {
+                                            endReason = "Adaptador encerrou a captura ($signal)"
+                                            false
+                                        }
+                                        else -> {
+                                            if (!accepting) return@synchronized false
+                                            val frame = parseCanMonitorFrame(line, protocol.canIdLength, SystemClock.elapsedRealtime() - start)
+                                            if (frame == null) dropped++
+                                            else if (filter.isEmpty() || frame.id == filter) frames.add(frame)
+                                            if (frames.size >= 20_000) {
+                                                endReason = "Limite de 20.000 quadros atingido"
+                                                false
+                                            } else true
+                                        }
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        outcome = synchronized(frames) {
+                            endReason ?: if (completed == true) "Captura encerrada pelo adaptador" else "Captura de 20 s concluída"
+                        }
+                    } finally {
+                        ticker.cancel()
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                outcome = "Tempo limite ao iniciar o monitor CAN"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                outcome = failure.message ?: "Falha no monitor CAN"
+            } finally {
+                val finalCapture = synchronized(frames) {
+                    accepting = false
+                    snapshot(outcome)
+                }
+                job = null
+                mutable.update { it.copy(running = false, status = "Desconectado", canCapture = finalCapture) }
+            }
+        }
+        job?.start()
+    }
+
+    private fun start(source: String, simulated: Boolean, protocol: ElmProtocol, linkFactory: () -> ElmLink) {
         if (job != null) return
-        val source = if (device == null) "Simulação" else "Bluetooth SPP · CAN 11 bits / 500 kbit/s"
+        val renaultCompatible = !simulated && protocol.canIdLength > 0
+        val autoOxygen = renaultCompatible && protocol == ElmProtocol.CAN_11_500
         faultsRequested = false
         freezeRequested = false
         marker = null
         mutable.update {
             it.copy(status = "Conectando", running = true, source = source, samples = emptyList(),
-                faults = "", freeze = null, freezeStatus = "", message = "", phase = "", markerQueued = false)
+                faults = "", freeze = null, freezeStatus = "", oxygenHz = null,
+                renaultCompatible = renaultCompatible, protocol = protocol, vin = "", vinReading = false,
+                linkStats = ElmSessionStats(),
+                oxygenStatus = if (simulated || autoOxygen) "" else "Selecione as sondas compatíveis em Parâmetros e falhas.",
+                message = "", phase = "", markerQueued = false)
         }
         job = scope.launch(start = CoroutineStart.LAZY) {
             var status = "Desconectado"
+            var measured: MeasuredElmLink? = null
             try {
-                val link = if (device == null) Simulator() else ClassicLink(device)
-                link.use {
-                    if (it is ClassicLink) it.connect()
+                val link = linkFactory()
+                link.use { transport ->
+                    if (transport is ClassicLink) transport.connect()
+                    if (transport is TcpElmLink) transport.connect()
+                    val it = MeasuredElmLink(transport, SystemClock::elapsedRealtime) { stats ->
+                        mutable.update { current -> current.copy(linkStats = stats) }
+                    }
+                    measured = it
                     mutable.update { current -> current.copy(status = "Inicializando scanner") }
-                    val obd = Obd(it)
+                    val obd = Obd(it, protocol)
                     val adapter = obd.setup()
                     mutable.update { current -> current.copy(status = "Verificando comunicação") }
-                    val supported = obd.discover()
-                    val profile = signals.filter { signal -> signal.pid in supported }
-                    check(profile.isNotEmpty()) { "O módulo não anunciou PIDs deste perfil" }
+                    val oxygen = if (autoOxygen) identifyOxygen(it) else emptyMap()
+                    val supported = try {
+                        obd.discover()
+                    } catch (failure: IllegalStateException) {
+                        if (failure is CancellationException || !renaultCompatible) throw failure
+                        emptySet()
+                    }
+                    val profile = signals.filter { signal ->
+                        signal.pid in supported && (simulated || signal.pid !in 0x14..0x15)
+                    }
+                    check(profile.isNotEmpty() || renaultCompatible) { "Nenhum parâmetro compatível encontrado" }
+                    val oxygenGroups = watchGroups(oxygen.values.toList())
+                    val oxygenSignals = oxygen.entries.associate { (signal, watch) -> watch.id to signal }
+                    var previousOxygenCycle: Long? = null
                     val start = SystemClock.elapsedRealtime()
-                    mutable.update { current -> current.copy(status = "Monitorando · $adapter") }
+                    val detected = obd.detectedProtocol()
+                    val adapterLabel = buildString {
+                        append(adapter)
+                        if (detected != null) append(" · $detected")
+                        if (profile.isEmpty()) append(" · OBD-II indisponível, use ECUs")
+                    }
+                    mutable.update { current -> current.copy(status = "Monitorando · $adapterLabel") }
                     var cursor = 0
                     while (isActive) {
-                        for (signal in profile) {
-                            val sample = obd.sample(signal) { SystemClock.elapsedRealtime() - start }
-                            mutable.update { current ->
-                                current.copy(samples = (current.samples + sample).takeLast(540))
+                        if (oxygenGroups.isNotEmpty()) {
+                            val now = SystemClock.elapsedRealtime()
+                            previousOxygenCycle?.let { previous ->
+                                mutable.update { current -> current.copy(oxygenHz = 1000.0 / (now - previous).coerceAtLeast(1)) }
                             }
-                            val event = marker
-                            marker = null
-                            if (event != null) mutable.update { current -> current.copy(markerQueued = false) }
-                            append(sample, source, event)
+                            previousOxygenCycle = now
+                            for (group in oxygenGroups) {
+                                val readings = pollGroup(group) { address, request ->
+                                    readDdtResponse(it, address, request, defaultAddressConfigured = true,
+                                        retryNoData = true)
+                                }
+                                for (watch in group) {
+                                    val reading = readings.getValue(watch.id)
+                                    val value = reading.oxygenVolts()
+                                    saveSample(Sample(oxygenSignals.getValue(watch.id), reading.utc,
+                                        SystemClock.elapsedRealtime() - start, value,
+                                        if (value == null && reading.quality == "ok") "valor inválido" else reading.quality,
+                                        reading.raw), "Renault ${watch.source} ${watch.read.requestHex}")
+                                }
+                            }
+                        }
+                        for (signal in profile.ifEmpty { listOf(null) }) {
+                            if (signal != null) saveSample(obd.sample(signal) { SystemClock.elapsedRealtime() - start }, source)
+                            if (state.value.vinReading) {
+                                val result = obd.vehicleVin() ?: "VIN indisponível nesta resposta"
+                                mutable.update { it.copy(vin = result, vinReading = false) }
+                            }
                             if (faultsRequested) {
                                 faultsRequested = false
                                 val result = runCatching { obd.faults() }
@@ -132,7 +293,9 @@ internal class LoggerModel(private val app: Application) {
                                     cursor %= groups.size
                                     val group = groups[cursor++]
                                     val recordingAt = state.value.recordingStartedAt
-                                    val values = pollGroup(group) { address, request -> readDdtResponse(it, address, request) }
+                                    val values = pollGroup(group) { address, request ->
+                                        readDdtResponse(it, address, request, restore = protocol)
+                                    }
                                     val elapsed = SystemClock.elapsedRealtime() - start
                                     val current = state.value
                                     val active = group.filter { watch -> current.watches.any { w -> w === watch } }
@@ -155,12 +318,13 @@ internal class LoggerModel(private val app: Application) {
             } catch (error: Exception) {
                 status = error.message ?: "Falha na sessão"
             } finally {
+                measured?.publishFinal()
                 ddtJob?.result?.completeExceptionally(IllegalStateException("Sessão encerrada"))
                 ddtJob = null
                 finishRecording()
                 clearRenault()
                 job = null
-                mutable.update { it.copy(status = status, running = false, markerQueued = false, freezeStatus = "") }
+                mutable.update { it.copy(status = status, running = false, markerQueued = false, freezeStatus = "", vinReading = false) }
             }
         }
         job?.start()
@@ -168,8 +332,14 @@ internal class LoggerModel(private val app: Application) {
 
     suspend fun readDdt(target: DdtCanTarget, request: DdtRead): String = withContext(Dispatchers.Main.immediate) {
         val current = state.value
-        check(current.status.startsWith("Monitorando") && current.source != "Simulação") {
-            "Conecte o adaptador Bluetooth para consultar a ECU"
+        check(current.status.startsWith("Monitorando") && current.renaultCompatible) {
+            "Conecte o adaptador em um protocolo CAN explícito para consultar a ECU"
+        }
+        require(target.tx.length == current.protocol.canIdLength) { "Endereço incompatível com o protocolo selecionado" }
+        if (faultDetailPrefix(request.requestHex) != null) {
+            check(current.scans.any { it.target.target == target && it.matches.isNotEmpty() }) {
+                "Identifique o módulo antes de consultar os dados da falha"
+            }
         }
         check(ddtJob == null && !current.recording) { "Encerre a gravação ou aguarde a consulta em andamento" }
         val query = DdtJob(target, request, CompletableDeferred())
@@ -181,6 +351,30 @@ internal class LoggerModel(private val app: Application) {
         }
     }
 
+    suspend fun readClip(vehicle: ClipVehicle, module: ClipModule, formula: ClipFormula): Map<String, String> =
+        withClipSession(vehicle, module) { route, read -> readClipLive(route, formula, read) }
+
+    suspend fun readClipModuleFaults(vehicle: ClipVehicle, module: ClipModule): String =
+        withClipSession(vehicle, module, ::readClipFaults)
+
+    suspend fun readClipModuleFailFlags(vehicle: ClipVehicle, module: ClipModule, rules: List<ClipFailRule>): Map<String, String> =
+        withClipSession(vehicle, module) { route, read -> readClipFailFlags(route, rules, read) }
+
+    private suspend fun <T> withClipSession(vehicle: ClipVehicle, module: ClipModule,
+        block: suspend (ClipLiveRoute, suspend (DdtCanTarget, DdtRead) -> String) -> T): T =
+        withContext(Dispatchers.Main.immediate) {
+            val current = state.value
+            val session = checkNotNull(job) { "Conecte o scanner antes de consultar a ECU" }
+            check(current.renaultCompatible && current.status.startsWith("Monitorando") && !current.recording) {
+                "A leitura CLIP exige uma sessão CAN ativa e sem gravação"
+            }
+            val route = clipLiveRoute(vehicle, module, current.protocol)
+            block(route) { target, request ->
+                check(job === session) { "A conexão mudou durante a consulta CLIP" }
+                readDdt(target, request)
+            }.also { check(job === session) { "A conexão mudou durante a consulta CLIP" } }
+        }
+
     private suspend fun runDdtJob(link: ElmLink) {
         val query = ddtJob ?: return
         if (!query.result.isActive) {
@@ -188,7 +382,7 @@ internal class LoggerModel(private val app: Application) {
             return
         }
         val response = try {
-            readDdtResponse(link, query.target, query.request)
+            readDdtResponse(link, query.target, query.request, restore = state.value.protocol)
         } catch (failure: Exception) {
             ddtJob = null
             if (failure is CancellationException || failure is DdtTransportFailure || failure is java.io.IOException) {
@@ -223,8 +417,27 @@ internal class LoggerModel(private val app: Application) {
         mutable.update { it.copy(watches = next, live = it.live - watch.id) }
     }
 
+    fun replaceModuleWatches(ecu: RenaultModule, selection: List<Watch>) {
+        mutable.update { current ->
+            if (current.recording || current.scans.none {
+                    it.target.target == ecu.target && ecu.module in it.matches
+                }) return@update current
+            val remaining = current.watches.filterNot { it.ecu.target == ecu.target && it.ecu.module == ecu.module }
+            val next = (remaining + selection.filter { it.ecu === ecu }).distinctBy(Watch::id)
+            val active = next.map(Watch::id).toSet()
+            current.copy(watches = next, live = current.live.filterKeys { it in active })
+        }
+    }
+
     fun disconnect() { job?.cancel() }
     fun readFaults() { faultsRequested = true }
+
+    fun requestVehicleVin() {
+        mutable.update { current ->
+            if (!current.status.startsWith("Monitorando") || current.source == "Simulação" || current.recording) current
+            else current.copy(vinReading = true)
+        }
+    }
 
     fun requestFreezeFrame() {
         if (!state.value.running) return
@@ -269,7 +482,46 @@ internal class LoggerModel(private val app: Application) {
         if (state.value.source != "Simulação") app.stopService(Intent(app, RecordingService::class.java))
     }
 
-    private suspend fun append(sample: Sample, source: String, event: String?) {
+    private suspend fun identifyOxygen(link: ElmLink): Map<Signal, Watch> {
+        val file = File(app.filesDir, "ecu-catalog.zip")
+        if (!file.isFile) {
+            mutable.update { it.copy(oxygenStatus = "Baixe a base ECU em ECUs e reconecte para ler as sondas Renault.") }
+            return emptyMap()
+        }
+        val result = scanEcu(EcuScanTarget(injectionCanTarget, emptyList())) { target, read ->
+            readDdtResponse(link, target, read, defaultAddressConfigured = true)
+        }
+        val module = try {
+            withContext(Dispatchers.IO) {
+                val archive = EcuArchive(file)
+                val matches = result.identity?.let(archive::injectionMatches).orEmpty()
+                val filename = matches.singleOrNull() ?: return@withContext null
+                val entry = archive.modules().single { it.filename == filename }
+                val root = kotlinx.serialization.json.Json.parseToJsonElement(archive.entry(filename))
+                RenaultModule(entry, injectionCanTarget, root as kotlinx.serialization.json.JsonObject)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            mutable.update { it.copy(oxygenStatus = "Falha ao ler a base ECU: ${failure.message}") }
+            return emptyMap()
+        }
+        val watches = module?.oxygenWatches().orEmpty()
+        val description = when {
+            module == null -> "ECU de injeção sem definição identificada de forma única."
+            watches.isEmpty() -> "${module.module.name}: tensão das sondas indisponível na definição."
+            else -> "${module.module.name} · Renault DDT · " +
+                watches.entries.joinToString(" · ") { (signal, watch) -> "${signal.name} ${watch.read.requestHex}" } +
+                if (watches.size == 1) " · A outra sonda está indisponível na definição." else ""
+        }
+        mutable.update { it.copy(oxygenStatus = description) }
+        return watches
+    }
+
+    private fun saveSample(sample: Sample, source: String) {
+        val event = marker
+        marker = null
+        mutable.update { it.copy(samples = (it.samples + sample).takeLast(540), markerQueued = false) }
         if (!state.value.recording) return
         val row = listOf(sample.utc.toString(), sample.elapsedMs.toString(), source, hex(sample.signal.pid),
             sample.value?.toString().orEmpty(), sample.signal.definition.unit, sample.quality,

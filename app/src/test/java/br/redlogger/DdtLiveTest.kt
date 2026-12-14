@@ -34,6 +34,16 @@ class DdtLiveTest {
         assertNull(DdtCanTarget.from(DdtEntry("arquivo", "", protocol = "CAN", tx = "7DF", rx = "762")))
     }
 
+    @Test fun preservesNegativeReplyAndIdentifiesSessionRejection() {
+        val link = FakeLink("7F227F")
+        val failure = assertThrows(DdtResponseMismatch::class.java) {
+            runBlocking { readDdtResponse(link, target, read) }
+        }
+        assertEquals("7F227F", failure.raw)
+        assertTrue(failure.message.orEmpty().contains("0x7F"))
+        assertEquals(listOf("ATSH7E0", "ATCRA7E8"), link.commands.takeLast(2))
+    }
+
     private class FakeLink(private val reply: String, private val reject: String? = null) : ElmLink {
         val commands = mutableListOf<String>()
         override suspend fun exchange(command: String): String {

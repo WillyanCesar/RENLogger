@@ -5,13 +5,13 @@ import java.time.Instant
 
 internal class RenaultModule(val module: CatalogModule, val target: DdtCanTarget, root: JsonObject) {
     val reader = DdtReader(root)
-    val faults = when (val requests = root["requests"]) {
+    private val requests = when (val requests = root["requests"]) {
         is JsonArray -> requests.toList()
         is JsonObject -> requests.values.toList()
         else -> emptyList()
-    }.mapNotNull {
-        (it as? JsonObject)?.identText("sentbytes")?.uppercase()?.replace(" ", "")
-    }.firstNotNullOfOrNull(::faultRead)
+    }.mapNotNull { it as? JsonObject }
+    val faults = requests.firstNotNullOfOrNull { faultRead(it.identText("sentbytes").orEmpty().uppercase().replace(" ", "")) }
+    val faultDetails = requests.mapNotNull(::faultDetailTemplate).distinctBy { it.subFunction to it.record }
     val names = (root["devices"] as? JsonArray).orEmpty().mapNotNull {
         val device = it as? JsonObject ?: return@mapNotNull null
         val code = device.identText("dtc")?.toIntOrNull() ?: return@mapNotNull null
@@ -29,6 +29,12 @@ internal fun faultRead(command: String): DdtRead? {
 }
 
 internal fun decodeModuleFaults(request: DdtRead, raw: String, names: Map<Int, String>): List<String> {
+    return moduleFaultRecords(request, raw, names).map { it.label }
+}
+
+internal data class ModuleFaultRecord(val code: String, val label: String)
+
+internal fun moduleFaultRecords(request: DdtRead, raw: String, names: Map<Int, String>): List<ModuleFaultRecord> {
     require(faultRead(request.requestHex) == request)
     val data = payload(raw, request.prefix) ?: error("Resposta de falhas incompatível")
     val uds = request.requestHex.startsWith("19")
@@ -42,7 +48,7 @@ internal fun decodeModuleFaults(request: DdtRead, raw: String, names: Map<Int, S
         val code = record.dropLast(1).joinToString("") { hex(it) }
         val status = record.last()
         val labels = if (uds) flags.filterIndexed { i, _ -> status and data[0] and (1 shl i) != 0 } else emptyList()
-        (listOfNotNull("DTC $code", name, "status 0x${hex(status)}") + labels).joinToString(" · ")
+        ModuleFaultRecord(code, (listOfNotNull("DTC $code", name, "status 0x${hex(status)}") + labels).joinToString(" · "))
     }
 }
 
@@ -67,7 +73,8 @@ internal suspend fun pollGroup(group: List<Watch>, exchange: suspend (DdtCanTarg
         exchange(first.ecu.target, first.read)
     } catch (failure: IllegalStateException) {
         if (failure !is DdtNoResponse && failure !is DdtResponseMismatch) throw failure
-        return group.associate { it.id to LiveValue(null, "", failure.message.orEmpty(), "") }
+        val raw = (failure as? DdtResponseMismatch)?.raw.orEmpty()
+        return group.associate { it.id to LiveValue(null, "", failure.message.orEmpty(), raw) }
     }
     val now = Instant.now()
     return group.groupBy { it.ecu to it.read }.flatMap { (pair, watches) ->

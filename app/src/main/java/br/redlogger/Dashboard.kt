@@ -11,6 +11,10 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -100,6 +104,24 @@ internal fun Dashboard(
                 DashboardMetric("Temperatura", latest[0x05]?.value.takeIf { monitoring }, "°C", Modifier.weight(1f))
             }
         }
+        if (monitoring && state.watches.isNotEmpty()) item {
+            Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                Text("Parâmetros Renault selecionados", style = MaterialTheme.typography.titleLarge)
+                state.watches.groupBy { it.ecu.module to it.ecu.target }.forEach { (module, watches) ->
+                    HorizontalDivider()
+                    Text("${module.first.name} · CAN ${module.second.tx}/${module.second.rx}",
+                        style = MaterialTheme.typography.titleMedium)
+                    watches.forEach { watch ->
+                        val reading = state.live[watch.id]
+                        Text(watch.field)
+                        Text(listOfNotNull(watch.oxygenMeasurement(), watch.read.requestHex).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium)
+                        TechnicalText(reading?.value?.let { "$it ${reading.unit}".trimEnd() }
+                            ?: reading?.quality ?: "Aguardando leitura")
+                    }
+                }
+            }
+        }
         item {
             Text("Acesso rápido", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(LoggerSpace.small))
@@ -124,11 +146,27 @@ internal fun ScannerScreen(
     message: String,
     refresh: () -> Unit,
     openSettings: () -> Unit,
-    connect: (String) -> Unit,
+    connect: (String, ElmProtocol) -> Unit,
+    connectWifi: (String, Int, ElmProtocol) -> Unit,
+    monitorBluetooth: (String, ElmProtocol, String) -> Unit,
+    monitorWifi: (String, Int, ElmProtocol, String) -> Unit,
     disconnect: () -> Unit,
     simulate: () -> Unit,
     back: () -> Unit
 ) {
+    var protocolName by rememberSaveable { mutableStateOf(ElmProtocol.CAN_11_500.name) }
+    val protocol = ElmProtocol.valueOf(protocolName)
+    var showProtocols by rememberSaveable { mutableStateOf(false) }
+    var host by rememberSaveable { mutableStateOf("") }
+    var port by rememberSaveable { mutableStateOf("") }
+    var monitorMode by rememberSaveable { mutableStateOf(false) }
+    var monitorFilter by rememberSaveable { mutableStateOf("") }
+    var showCapture by rememberSaveable { mutableStateOf(false) }
+    val canId = monitorFilter.trim().uppercase(Locale.ROOT)
+    val canStart = !monitorMode || (protocol.canIdLength > 0 &&
+        (canId.isEmpty() || validCanMonitorId(canId, protocol.canIdLength)))
+    if (showCapture) CanCaptureDialog(state.canCapture,
+        state.running && state.source.startsWith("Monitor CAN"), disconnect) { showCapture = false }
     val connecting = state.running && !state.status.startsWith("Monitorando")
     val simulated = state.running && state.source == "Simulação"
     val connected = state.running && !connecting && !simulated
@@ -142,7 +180,46 @@ internal fun ScannerScreen(
     LazyColumn(Modifier.widthIn(max = 900.dp).fillMaxWidth(),
         contentPadding = PaddingValues(LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-        item { ScreenHeading("Conexão Bluetooth", "Selecione um scanner OBD-II pareado", back) }
+        item { ScreenHeading("Conexão do scanner", "Bluetooth Classic ou Wi-Fi/TCP", back) }
+        item {
+            FilterChip(selected = monitorMode, onClick = { monitorMode = !monitorMode },
+                enabled = !state.running, label = { Text("Monitor CAN passivo") })
+            if (monitorMode) {
+                Text("A captura dura até 20 s e exige um adaptador com modo silencioso.")
+                OutlinedTextField(monitorFilter, { monitorFilter = it.take(8) }, singleLine = true,
+                    enabled = !state.running, label = { Text("ID CAN opcional") })
+                if (!canStart) Text("Selecione um protocolo CAN explícito e confira o tamanho do identificador.")
+            }
+            TextButton(onClick = { showCapture = true }) { Text("Ver captura CAN") }
+        }
+        item {
+            Text("Protocolo", style = MaterialTheme.typography.titleLarge)
+            Box {
+                OutlinedButton(onClick = { showProtocols = true }, enabled = !state.running) { Text(protocol.label) }
+                DropdownMenu(expanded = showProtocols, onDismissRequest = { showProtocols = false }) {
+                    ElmProtocol.entries.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                            protocolName = option.name
+                            showProtocols = false
+                        })
+                    }
+                }
+            }
+        }
+        item {
+            Text("Adaptador Wi-Fi", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(host, { host = it }, enabled = !state.running, singleLine = true, label = { Text("IP ou nome do adaptador") })
+            OutlinedTextField(port, { port = it }, enabled = !state.running, singleLine = true, label = { Text("Porta TCP") })
+            val validPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
+            Button(onClick = { validPort?.let { port ->
+                if (monitorMode) {
+                    monitorWifi(host.trim(), port, protocol, canId)
+                    showCapture = true
+                } else connectWifi(host.trim(), port, protocol)
+            } }, enabled = !state.running && host.isNotBlank() && validPort != null && canStart) {
+                Text(if (monitorMode) "Capturar via Wi-Fi" else "Conectar via Wi-Fi")
+            }
+        }
         item {
             OutlinedCard(modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
                 Column(Modifier.padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
@@ -177,6 +254,11 @@ internal fun ScannerScreen(
                     } else if (state.status != "Desconectado") {
                         Text(state.status, color = MaterialTheme.colorScheme.error)
                     }
+                    val stats = state.linkStats
+                    if (stats.requests > 0 && state.source != "Simulação") {
+                        Text("${stats.requests} consultas · ${stats.averageMs} ms em média")
+                        Text("${stats.noResponse} sem resposta · ${stats.transportErrors} erros de transporte")
+                    }
                 }
             }
         }
@@ -203,7 +285,12 @@ internal fun ScannerScreen(
                         Text("Bluetooth Classic", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Button(onClick = { connect(scanner.id) }, enabled = !state.running) { Text("Conectar") }
+                    Button(onClick = {
+                        if (monitorMode) {
+                            monitorBluetooth(scanner.id, protocol, canId)
+                            showCapture = true
+                        } else connect(scanner.id, protocol)
+                    }, enabled = !state.running && canStart) { Text(if (monitorMode) "Capturar" else "Conectar") }
                 }
             }
         }

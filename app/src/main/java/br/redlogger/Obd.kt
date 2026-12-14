@@ -32,12 +32,44 @@ internal fun elmReply(command: String, raw: String): String {
         .joinToString("\n")
 }
 
-internal class Obd(private val link: ElmLink) {
+internal enum class ElmProtocol(val label: String, val mode: String, val addressing: List<String>) {
+    CAN_11_500("CAN 11 bits / 500 kbit/s", "6", listOf("ATCAF1", "ATSH7E0", "ATCRA7E8")),
+    CAN_29_500("CAN 29 bits / 500 kbit/s", "7", listOf("ATCAF1", "ATSH18DA10F1", "ATCRA18DAF110")),
+    CAN_11_250("CAN 11 bits / 250 kbit/s", "8", listOf("ATCAF1", "ATSH7E0", "ATCRA7E8")),
+    CAN_29_250("CAN 29 bits / 250 kbit/s", "9", listOf("ATCAF1", "ATSH18DA10F1", "ATCRA18DAF110")),
+    ISO_9141("ISO 9141-2", "3", emptyList()),
+    KWP_SLOW("KWP2000 · inicialização lenta", "4", emptyList()),
+    KWP_FAST("KWP2000 · inicialização rápida", "5", emptyList()),
+    AUTO("Detecção automática OBD-II", "0", emptyList());
+
+    val canIdLength get() = when (this) {
+        CAN_11_500, CAN_11_250 -> 3
+        CAN_29_500, CAN_29_250 -> 8
+        else -> 0
+    }
+    val baudRate get() = if (this == CAN_11_250 || this == CAN_29_250) "250000" else "500000"
+}
+
+internal class Obd(private val link: ElmLink, private val protocol: ElmProtocol = ElmProtocol.CAN_11_500) {
+    private var legacyFaults = protocol.mode in setOf("3", "4", "5")
+
+    suspend fun detectedProtocol(): String? {
+        if (protocol != ElmProtocol.AUTO) return null
+        val code = elmReply("ATDPN", link.exchange("ATDPN")).trim().uppercase(Locale.ROOT).removePrefix("A")
+        val detected = ElmProtocol.entries.firstOrNull { it != ElmProtocol.AUTO && it.mode == code }
+        legacyFaults = detected?.mode in setOf("3", "4", "5")
+        return detected?.label
+    }
+
     suspend fun setup(): String {
         val reset = elmReply("ATZ", link.exchange("ATZ"))
         check(reset.isNotBlank()) { "Adaptador sem identificação" }
-        for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATSH7E0", "ATCRA7E8")) {
-            val response = elmReply(command, link.exchange(command))
+        for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP${protocol.mode}") + protocol.addressing) {
+            var response = elmReply(command, link.exchange(command))
+            if (command in listOf("ATE0", "ATL0", "ATS0") && !response.equals("OK", true)) {
+                kotlinx.coroutines.delay(150)
+                response = elmReply(command, link.exchange(command))
+            }
             check(response.equals("OK", ignoreCase = true)) {
                 val details = response.replace("\n", " / ").take(120).ifEmpty { "resposta vazia" }
                 "Adaptador recusou $command ($details)"
@@ -72,19 +104,34 @@ internal class Obd(private val link: ElmLink) {
 
     suspend fun faults(): Pair<List<String>, String> {
         val raw = link.exchange("03")
-        return decodeFaults(raw) to raw
+        return decodeFaults(raw, legacyFaults) to raw
+    }
+
+    suspend fun vehicleVin(): String? {
+        val bytes = payload(link.exchange("0902"), listOf(0x49, 0x02, 0x01)) ?: return null
+        return bytes.map(Int::toChar).joinToString("").takeIf {
+            it.matches(Regex("[A-HJ-NPR-Z0-9]{17}"))
+        }
     }
 }
 
-internal fun decodeFaults(raw: String): List<String> {
+internal fun decodeFaults(raw: String, legacy: Boolean = false): List<String> {
     val data = payload(raw, listOf(0x43)) ?: error("Resposta inválida ao modo 03")
+    if (legacy) {
+        check(data.size % 2 == 0) { "Lista de DTCs incompleta" }
+        return data.chunked(2).filterNot { (high, low) -> high == 0 && low == 0 }
+            .map { (high, low) -> DtcDecoder.decode(high, low) }
+    }
     check(data.isNotEmpty() && data.size == 1 + 2 * data[0]) { "Lista de DTCs incompleta" }
     return data.drop(1).chunked(2).map { DtcDecoder.decode(it[0], it[1]) }
 }
 
 internal fun payload(raw: String, prefix: List<Int>): List<Int>? {
+    val sid = prefix.firstOrNull()?.minus(0x40)?.takeIf { it in 0..255 }
+    val pending = sid?.let { "7F${hex(it)}78" }
     val lines = raw.lineSequence().map { it.filterNot(Char::isWhitespace) }
-        .filter { it.isNotEmpty() && !it.startsWith("SEARCHING", ignoreCase = true) }.toList()
+        .filter { it.isNotEmpty() && !it.startsWith("SEARCHING", ignoreCase = true) &&
+            !it.equals(pending, ignoreCase = true) }.toList()
     if (lines.isEmpty()) return null
     val hexText = if (lines.size == 1) {
         lines.single()

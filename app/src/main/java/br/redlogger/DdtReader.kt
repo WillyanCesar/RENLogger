@@ -12,6 +12,24 @@ internal class DdtReader(private val root: JsonObject) {
     private val requests = root["requests"]
     private val definitions = root["data"] as? JsonObject
 
+    private val procedureRequests by lazy {
+        when (requests) {
+            is JsonArray -> requests.mapNotNull { (it as? JsonObject)?.let { node -> node.string("name")?.let { name -> name to node } } }
+            is JsonObject -> requests.mapNotNull { (key, value) ->
+                (value as? JsonObject)?.let { (it.string("name") ?: key) to it }
+            }
+            else -> emptyList()
+        }.groupBy({ it.first }, { it.second })
+    }
+
+    fun workshopFields(name: String): List<String> {
+        val request = requireNotNull(procedureRequests[name]?.singleOrNull()) { "Requisição ausente ou ambígua ($name)" }
+        require(parseHex(request.string("sentbytes").orEmpty()) != null) { "Requisição inválida ($name)" }
+        val fields = request["sendbyte_dataitems"] ?: return emptyList()
+        require(fields is JsonObject && fields.values.all { it is JsonObject }) { "Campos inválidos ($name)" }
+        return fields.keys.toList()
+    }
+
     val reads: List<DdtRead> = when (requests) {
         is JsonArray -> requests.mapNotNull { parseRead(it as? JsonObject) }
         is JsonObject -> requests.mapNotNull { (name, request) -> parseRead(request as? JsonObject, name) }
@@ -26,6 +44,14 @@ internal class DdtReader(private val root: JsonObject) {
             val definition = definitions?.get(name) as? JsonObject
             DdtReading(name, decodeField(value, item as? JsonObject, definition, decimalRaw), definition?.string("unit").orEmpty())
         }
+    }
+
+    fun fieldUnit(name: String): String = (definitions?.get(name) as? JsonObject)?.string("unit")?.trim().orEmpty()
+
+    fun torquePid(read: DdtRead, field: String): TorquePid? {
+        val definition = definitions?.get(field) as? JsonObject ?: return null
+        val item = read.fields[field] as? JsonObject ?: return null
+        return torquePid(read, field, definition, item, root.string("endian").orEmpty())
     }
 
     fun fieldComment(name: String): String? =

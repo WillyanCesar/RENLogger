@@ -7,10 +7,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import java.time.Instant
 
 @Composable
 internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archive: EcuArchive,
@@ -22,14 +26,64 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     var module by remember { mutableStateOf<RenaultModule?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
-    var faults by remember { mutableStateOf<List<String>?>(null) }
+    var faults by remember { mutableStateOf<List<ModuleFaultRecord>?>(null) }
+    var detail by remember { mutableStateOf<List<String>>(emptyList()) }
     var reading by remember { mutableStateOf(false) }
+    var torqueExport by remember { mutableStateOf<String?>(null) }
+    var torqueStatus by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val profiles = remember(context) { VehicleProfiles(context.getSharedPreferences("ren-vehicle-profiles", 0)) }
+    val vehicle = remember(profiles) { profiles.selected(profiles.load()) }
+    val store = remember(context) { context.getSharedPreferences("ren-module-fault-history", 0) }
+    val historyKey = JsonArray(listOf(JsonPrimitive(vehicle.id), JsonPrimitive(entry.filename),
+        JsonPrimitive(target.tx), JsonPrimitive(target.rx))).toString()
+    var history by remember(historyKey) {
+        mutableStateOf(runCatching {
+            Json.parseToJsonElement(store.getString(historyKey, "[]") ?: "[]").jsonArray.map { it.jsonPrimitive.content }
+        }.getOrDefault(emptyList()))
+    }
+    var showHistory by remember { mutableStateOf(false) }
+    var group by remember(entry.filename) { mutableStateOf<RenaultParameterGroup?>(null) }
+    val profilesStore = remember(context) { context.getSharedPreferences("ren-acquisition-profiles", 0) }
+    var savedFields by remember(historyKey) {
+        mutableStateOf(profilesStore.getStringSet(historyKey, emptySet()).orEmpty().toSet())
+    }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val report = listOf(vehicle.name, entry.name, "CAN ${target.tx}/${target.rx}") + history
+                withContext(Dispatchers.IO) {
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                        it.write(report.joinToString("\n\n").toByteArray(Charsets.UTF_8))
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Falha ao salvar relatório" }
+        }
+    }
+    val exportTorque = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val csv = torqueExport
+        torqueExport = null
+        if (uri != null && csv != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                        it.write(csv.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                torqueStatus = "CSV para Torque salvo."
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Falha ao salvar CSV para Torque" }
+        }
+    }
     LaunchedEffect(entry.filename, target) {
         try {
             module = withContext(Dispatchers.IO) {
                 val root = Json.parseToJsonElement(archive.entry(entry.filename)).jsonObject
-                require(catalogCanTarget(entry, root.getValue("obd").jsonObject) == target) { "Endereço divergente da varredura" }
+                require(catalogCanTarget(entry, root.getValue("obd").jsonObject, state.protocol) == target) {
+                    "Endereço divergente da varredura"
+                }
                 RenaultModule(entry, target, root)
             }
         } catch (e: CancellationException) { throw e }
@@ -49,40 +103,133 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                 val all = remember(ecu) {
                     ecu.reader.reads.flatMap { read -> read.fields.keys.map { Watch(ecu, read, it) } }.distinctBy { it.id }
                 }
-                val visible = remember(all, query) {
-                    all.filter { it.field.contains(query.trim(), true) || it.read.name.contains(query.trim(), true) ||
-                        it.read.requestHex.contains(query.trim(), true) }
+                val groups = remember(all) { all.associate { it.id to it.parameterGroup() } }
+                val visible = remember(all, groups, group, query) {
+                    val term = diagnosticText(query.trim())
+                    all.filter { watch ->
+                        (group == null || groups[watch.id] == group) &&
+                            diagnosticText("${watch.field} ${watch.read.name} ${watch.read.requestHex} " +
+                                ecu.reader.fieldComment(watch.field).orEmpty()).contains(term)
+                    }
                 }
                 val selected = remember(state.watches) { state.watches.map { it.id }.toSet() }
+                val localWatches = remember(all, selected) { all.filter { it.id in selected } }
+                val torquePids = remember(localWatches, target) {
+                    if (target.tx.length != 3) emptyList()
+                    else localWatches.mapNotNull { ecu.reader.torquePid(it.read, it.field) }.distinct()
+                }
                 val listState = rememberLazyListState()
-                LaunchedEffect(query, faults) { listState.scrollToItem(0) }
+                LaunchedEffect(query, group, faults, detail) { listState.scrollToItem(0) }
                 val request = ecu.faults
                 if (request == null) Text("Sem leitura de falhas compatível nesta definição.")
                 else OutlinedButton(enabled = !reading && !state.recording, onClick = {
                     reading = true
                     faults = null
+                    detail = emptyList()
                     error = null
                     scope.launch {
                         try {
                             val raw = model.readDdt(target, request)
-                            faults = decodeModuleFaults(request, raw, ecu.names).ifEmpty { listOf("Nenhuma falha retornada pelo módulo") }
+                            faults = moduleFaultRecords(request, raw, ecu.names)
+                            val labels = faults.orEmpty().map(ModuleFaultRecord::label).ifEmpty { listOf("Nenhuma falha retornada pelo módulo") }
+                            val snapshot = (listOf(Instant.now().toString(), request.requestHex) + labels + raw)
+                                .joinToString("\n")
+                            history = (listOf(snapshot) + history).take(12)
+                            store.edit().putString(historyKey, JsonArray(history.map { JsonPrimitive(it) }).toString()).apply()
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { error = e.message ?: "Falha na consulta" }
                         finally { reading = false }
                     }
                 }) { Text(if (reading) "Consultando…" else "Ler falhas do módulo") }
+                if (history.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    TextButton(onClick = { showHistory = !showHistory }) {
+                        Text(if (showHistory) "Fechar histórico" else "Histórico do veículo")
+                    }
+                    TextButton(onClick = { export.launch("falhas-renault.txt") }) { Text("Exportar relatório") }
+                }
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("Parâmetro, requisição ou código") })
                 Text(if (state.recording) "Encerre a gravação para alterar a seleção."
                     else "${visible.size} parâmetros · marque para acompanhar em Diagnóstico e gravar em Logs")
                 LazyColumn(Modifier.weight(1f), state = listState) {
-                    items(faults.orEmpty()) { Text(it, Modifier.padding(vertical = LoggerSpace.small)) }
+                    item {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            OutlinedButton(onClick = { menu = true }) { Text(group?.label ?: "Todos os grupos") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Todos os grupos") }, onClick = { group = null; menu = false })
+                                groups.values.toSet().sortedBy { it.ordinal }.forEach { candidate ->
+                                    DropdownMenuItem(text = { Text(candidate.label) }, onClick = { group = candidate; menu = false })
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                            val localSelection = localWatches.map { it.id }.toSet()
+                            TextButton(enabled = !state.recording && localSelection != savedFields, onClick = {
+                                savedFields = localSelection
+                                profilesStore.edit().putStringSet(historyKey, localSelection).apply()
+                            }) { Text("Salvar seleção") }
+                            TextButton(enabled = !state.recording && savedFields.isNotEmpty() && savedFields != localSelection,
+                                onClick = { model.replaceModuleWatches(ecu, all.filter { it.id in savedFields }) }) {
+                                Text("Carregar seleção")
+                            }
+                        }
+                        if (localWatches.isNotEmpty()) {
+                            TextButton(enabled = torquePids.isNotEmpty() && torqueExport == null, onClick = {
+                                torqueExport = torqueCsv(torquePids, target)
+                                exportTorque.launch("pids-renault-torque.csv")
+                            }) { Text("Exportar para Torque") }
+                            Text("${torquePids.size} de ${localWatches.size} parâmetros selecionados compatíveis",
+                                style = MaterialTheme.typography.labelMedium)
+                            if (torqueStatus.isNotBlank()) Text(torqueStatus)
+                        }
+                    }
+                    items(detail) { Text(it, Modifier.padding(vertical = LoggerSpace.small)) }
+                    if (faults?.isEmpty() == true) item { Text("Nenhuma falha retornada pelo módulo.") }
+                    items(faults.orEmpty()) { fault ->
+                        var showDetails by remember(fault.code) { mutableStateOf(false) }
+                        Column(Modifier.padding(vertical = LoggerSpace.small)) {
+                            Text(fault.label)
+                            if (fault.code.length == 6 && ecu.faultDetails.isNotEmpty()) Box {
+                                OutlinedButton(enabled = !reading && !state.recording,
+                                    onClick = { showDetails = true }) { Text("Consultar dados da falha") }
+                                DropdownMenu(expanded = showDetails, onDismissRequest = { showDetails = false }) {
+                                    ecu.faultDetails.forEach { template ->
+                                        DropdownMenuItem(text = {
+                                            Text(if (template.subFunction == 4) "Quadro congelado · ${template.name}" else template.name)
+                                        }, onClick = {
+                                            showDetails = false
+                                            reading = true
+                                            error = null
+                                            detail = emptyList()
+                                            scope.launch {
+                                                try {
+                                                    val query = template.request(fault.code)
+                                                    val raw = model.readDdt(target, query)
+                                                    detail = listOf("DTC ${fault.code} · ${query.requestHex}") +
+                                                        decodeFaultDetail(ecu.reader, query, raw)
+                                                    history = (listOf((listOf(Instant.now().toString()) + detail)
+                                                        .joinToString("\n")) + history).take(12)
+                                                    store.edit().putString(historyKey,
+                                                        JsonArray(history.map { JsonPrimitive(it) }).toString()).apply()
+                                                } catch (e: CancellationException) { throw e }
+                                                catch (e: Exception) { error = e.message ?: "Falha ao consultar detalhe" }
+                                                finally { reading = false }
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showHistory) items(history) { Text(it, Modifier.padding(vertical = LoggerSpace.small)) }
                     items(visible, key = { it.id }) { watch ->
                         val value = state.live[watch.id]
                         ListItem(headlineContent = { Text(watch.field) },
                             supportingContent = {
                                 Column {
                                     Text("${watch.read.requestHex} · ${watch.read.name}")
+                                    watch.oxygenMeasurement()?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
                                     if (watch.id in selected) TechnicalText(value?.value?.let { "$it ${value.unit}" }
                                         ?: value?.quality ?: "Aguardando leitura")
                                 }
