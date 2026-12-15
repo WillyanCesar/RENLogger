@@ -41,17 +41,11 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     val profiles = remember(context) { VehicleProfiles(context.getSharedPreferences("ren-vehicle-profiles", 0)) }
     val vehicle = remember(profiles) { profiles.selected(profiles.load()) }
     val store = remember(context) { context.getSharedPreferences("ren-module-fault-history", 0) }
-    val historyKey = JsonArray(listOf(JsonPrimitive(vehicle.id), JsonPrimitive(entry.filename),
-        JsonPrimitive(target.tx), JsonPrimitive(target.rx))).toString()
-    var history by remember(historyKey) {
-        mutableStateOf(runCatching {
-            Json.parseToJsonElement(store.getString(historyKey, "[]") ?: "[]").jsonArray.map { it.jsonPrimitive.content }
-        }.getOrDefault(emptyList()))
-    }
+    val historyKey = moduleHistoryKey(vehicle.id, entry.filename, target)
+    var history by remember(historyKey) { mutableStateOf(readModuleHistory(store, historyKey)) }
     var showHistory by remember { mutableStateOf(false) }
     fun saveHistory(text: String) {
-        history = (listOf("${Instant.now()}\n$text") + history).take(12)
-        store.edit().putString(historyKey, JsonArray(history.map { JsonPrimitive(it) }).toString()).apply()
+        history = appendModuleHistory(store, historyKey, text)
     }
     var group by remember(entry.filename) { mutableStateOf<RenaultParameterGroup?>(null) }
     val profilesStore = remember(context) { context.getSharedPreferences("ren-acquisition-profiles", 0) }

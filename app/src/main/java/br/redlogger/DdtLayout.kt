@@ -16,7 +16,7 @@ internal data class DdtScreen(
 )
 internal data class DdtCategory(val name: String, val screens: List<String>)
 internal data class DdtLayout(val categories: List<DdtCategory>, val screens: Map<String, DdtScreen>)
-internal data class DdtWorkspace(val layout: DdtLayout, val reader: DdtReader?) {
+internal data class DdtWorkspace(val layout: DdtLayout, val reader: DdtReader?, val module: RenaultModule? = null) {
     private val reads = reader?.reads.orEmpty().groupBy { it.name }
 
     fun read(name: String): DdtRead? = reads[name]?.singleOrNull()
