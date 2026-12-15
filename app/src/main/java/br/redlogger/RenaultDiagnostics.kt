@@ -3,14 +3,24 @@ package br.redlogger
 import kotlinx.serialization.json.*
 import java.time.Instant
 
-internal class RenaultModule(val module: CatalogModule, val target: DdtCanTarget, root: JsonObject) {
+internal class RenaultModule(val module: CatalogModule, val target: DdtCanTarget, root: JsonObject,
+    val definitionSha256: String? = null) {
     val reader = DdtReader(root)
+    val configurations by lazy {
+        when {
+            module.category == "10_Painel_HUD_e_Comandos_Volante" -> reader.displayConfigurations()
+            module.group in setOf("BCM", "UCH", "UCH2") -> reader.displayConfigurations(body = true)
+            else -> emptyList()
+        }
+    }
     private val requests = when (val requests = root["requests"]) {
         is JsonArray -> requests.toList()
         is JsonObject -> requests.values.toList()
         else -> emptyList()
     }.mapNotNull { it as? JsonObject }
+    val displayTests by lazy { ddtDisplayTests(module, requests) }
     val faults = requests.firstNotNullOfOrNull { faultRead(it.identText("sentbytes").orEmpty().uppercase().replace(" ", "")) }
+    val canClearFaults = faults?.requestHex?.startsWith("1902") == true && requests.any(::declaresDdtFaultClear)
     val faultDetails = requests.mapNotNull(::faultDetailTemplate).distinctBy { it.subFunction to it.record }
     val names = (root["devices"] as? JsonArray).orEmpty().mapNotNull {
         val device = it as? JsonObject ?: return@mapNotNull null

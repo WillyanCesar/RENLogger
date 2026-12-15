@@ -12,6 +12,13 @@ internal class DdtReader(private val root: JsonObject) {
     private val requests = root["requests"]
     private val definitions = root["data"] as? JsonObject
 
+    fun displayConfigurations(body: Boolean = false): List<DdtConfiguration> {
+        val fields = definitions ?: return emptyList()
+        return procedureRequests.values.mapNotNull { it.singleOrNull() }.flatMap {
+            parseDisplayConfigurations(it, reads, fields, root.string("endian").orEmpty(), body)
+        }.groupBy(DdtConfiguration::field).values.mapNotNull { it.singleOrNull() }
+    }
+
     private val procedureRequests by lazy {
         when (requests) {
             is JsonArray -> requests.mapNotNull { (it as? JsonObject)?.let { node -> node.string("name")?.let { name -> name to node } } }
@@ -48,6 +55,23 @@ internal class DdtReader(private val root: JsonObject) {
 
     fun fieldUnit(name: String): String = (definitions?.get(name) as? JsonObject)?.string("unit")?.trim().orEmpty()
 
+    fun customization(request: String): DdtCustomization? {
+        val node = procedureRequests[request]?.singleOrNull() ?: return null
+        val template = parseHex(node.string("sentbytes").orEmpty()) ?: return null
+        val headerBytes = when (template.first()) { 0x2E -> 3; 0x3B -> 2; else -> return null }
+        val fields = node["sendbyte_dataitems"] as? JsonObject ?: return null
+        val items = fields.mapNotNull { (name, raw) ->
+            val definition = definitions?.get(name) as? JsonObject ?: return@mapNotNull null
+            val item = raw as? JsonObject ?: return@mapNotNull null
+            val packing = ddtPackedField(item, definition, root.string("endian").orEmpty()) ?: return@mapNotNull null
+            if (packing.start < headerBytes || packing.extract(template) == null) return@mapNotNull null
+            val decimal = ddtDecimalField(definition)
+            if (definition.string("scaled") == "true" && decimal == null) return@mapNotNull null
+            DdtCustomizationField(name, packing, ddtOptions(definition), decimal, definition.string("bytesascii") == "true")
+        }
+        return items.takeIf(List<DdtCustomizationField>::isNotEmpty)?.let { DdtCustomization(request, template, it) }
+    }
+
     fun torquePid(read: DdtRead, field: String): TorquePid? {
         val definition = definitions?.get(field) as? JsonObject ?: return null
         val item = read.fields[field] as? JsonObject ?: return null
@@ -80,28 +104,13 @@ internal class DdtReader(private val root: JsonObject) {
 
     private fun decodeField(response: List<Int>, item: JsonObject?, definition: JsonObject?, decimalRaw: Boolean): String? {
         if (item == null || definition == null) return null
-        val first = item.string("firstbyte")?.toIntOrNull() ?: return null
-        val offset = item.string("bitoffset")?.toIntOrNull() ?: 0
-        val bits = definition.string("bitscount")?.toIntOrNull() ?: 8
-        if (first !in 1..response.size || offset !in 0..7 || bits !in 1..512) return null
-        val start = first - 1
-        val count = (bits + offset + 7) / 8
-        if (count > response.size - start) return null
-        val endian = item.string("endian")?.takeUnless { it.isBlank() || it == "Inherited" }
-            ?: root.string("endian").orEmpty()
-        if (endian !in listOf("", "Big", "Little")) return null
-        val block = response.subList(start, start + count)
-        val mask = BigInteger.ONE.shiftLeft(bits).subtract(BigInteger.ONE)
-        val shift = if (endian == "Little") offset else count * 8 - offset - bits
-        var raw = BigInteger(block.joinToString("") { hex(it) }, 16).shiftRight(shift).and(mask)
-        val bytes = (bits + 7) / 8
-        var rawHex = raw.toString(16).uppercase(Locale.ROOT).padStart(bytes * 2, '0')
-        if (endian == "Little") {
-            rawHex = rawHex.chunked(2).asReversed().joinToString("")
-            raw = BigInteger(rawHex, 16)
-        }
+        val packing = ddtPackedField(item, definition, root.string("endian").orEmpty()) ?: return null
+        val raw = packing.extract(response) ?: return null
+        val bits = packing.bits
+        val bytes = packing.width
+        val rawHex = raw.toString(16).uppercase(Locale.ROOT).padStart(bytes * 2, '0')
         if (definition.string("bytesascii") == "true") {
-            if (offset != 0 || bits % 8 != 0) return null
+            if (packing.offset != 0 || bits % 8 != 0) return null
             return rawHex.chunked(2).map { it.toInt(16) }
                 .takeWhile { it != 0 }.joinToString("") { if (it in 32..126) it.toChar().toString() else "�" }
         }

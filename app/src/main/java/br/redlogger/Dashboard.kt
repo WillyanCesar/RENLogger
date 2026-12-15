@@ -168,6 +168,7 @@ internal fun ScannerScreen(
     if (showCapture) CanCaptureDialog(state.canCapture,
         state.running && state.source.startsWith("Monitor CAN"), disconnect) { showCapture = false }
     val connecting = state.running && !state.status.startsWith("Monitorando")
+    val reconnecting = state.running && state.status.startsWith("Reconectando")
     val simulated = state.running && state.source == "Simulação"
     val connected = state.running && !connecting && !simulated
     val phase = when {
@@ -232,13 +233,14 @@ internal fun ScannerScreen(
                     ConnectionLine("Scanner", when {
                         simulated -> "Simulação ativa"
                         connected -> "Conectado"
+                        reconnecting -> "Reconectando"
                         connecting -> "Conectando"
                         else -> "Desconectado"
                     }, connected)
                     if (state.running) {
                         HorizontalDivider()
                         Text(state.status, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!simulated) {
+                        if (!simulated && !reconnecting) {
                             val stages = listOf("Conectando", "Inicializando scanner", "Verificando comunicação")
                             stages.forEachIndexed { index, label ->
                                 val stage = when {

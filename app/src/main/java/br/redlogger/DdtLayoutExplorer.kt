@@ -139,6 +139,14 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     val scope = rememberCoroutineScope()
     var workshopAction by remember { mutableStateOf<DdtAction?>(null) }
     var fetching by remember { mutableStateOf(false) }
+    var showCustomization by remember { mutableStateOf(false) }
+    val customization = remember(screen, workspace) {
+        (screen.inputs.map { it.request } + screen.actions.flatMap { it.requests }).distinct()
+            .mapNotNull { workspace.reader?.customization(it) }
+    }
+    if (showCustomization && customization.isNotEmpty()) {
+        DdtCustomizationDialog(customization) { showCustomization = false }
+    }
     var decimalRaw by remember { mutableStateOf(false) }
     val captures = remember { mutableStateMapOf<DdtRead, String>() }
     val captured = captures.toMap()
@@ -206,6 +214,9 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+        if (customization.isNotEmpty()) item {
+            OutlinedButton(onClick = { showCustomization = true }) { Text("Personalizar parâmetros") }
+        }
         if (section == DdtSection.Resets) {
             item { Text("Selecione uma ação para simular o procedimento.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant) }

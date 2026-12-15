@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import java.io.EOFException
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -28,7 +29,7 @@ internal class ClassicLink(device: BluetoothDevice) : ElmMonitorLink {
             val input = socket.inputStream
             while (length < 8192) {
                 val byte = input.read()
-                check(byte >= 0) { "Bluetooth desconectado" }
+                if (byte < 0) throw EOFException("Bluetooth desconectado")
                 if (byte == '>'.code) {
                     // Some adapters send an idle prompt when the socket opens.
                     if (isBlank()) {

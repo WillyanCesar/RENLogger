@@ -29,6 +29,11 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     var faults by remember { mutableStateOf<List<ModuleFaultRecord>?>(null) }
     var detail by remember { mutableStateOf<List<String>>(emptyList()) }
     var reading by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var showConfiguration by remember { mutableStateOf(false) }
+    var showActuatorTest by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var clearStatus by remember { mutableStateOf("") }
     var torqueExport by remember { mutableStateOf<String?>(null) }
     var torqueStatus by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -44,6 +49,10 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
         }.getOrDefault(emptyList()))
     }
     var showHistory by remember { mutableStateOf(false) }
+    fun saveHistory(text: String) {
+        history = (listOf("${Instant.now()}\n$text") + history).take(12)
+        store.edit().putString(historyKey, JsonArray(history.map { JsonPrimitive(it) }).toString()).apply()
+    }
     var group by remember(entry.filename) { mutableStateOf<RenaultParameterGroup?>(null) }
     val profilesStore = remember(context) { context.getSharedPreferences("ren-acquisition-profiles", 0) }
     var savedFields by remember(historyKey) {
@@ -80,20 +89,21 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     LaunchedEffect(entry.filename, target) {
         try {
             module = withContext(Dispatchers.IO) {
-                val root = Json.parseToJsonElement(archive.entry(entry.filename)).jsonObject
+                val rawDefinition = archive.entry(entry.filename)
+                val root = Json.parseToJsonElement(rawDefinition).jsonObject
                 require(catalogCanTarget(entry, root.getValue("obd").jsonObject, state.protocol) == target) {
                     "Endereço divergente da varredura"
                 }
-                RenaultModule(entry, target, root)
+                RenaultModule(entry, target, root, definitionDigest(rawDefinition))
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "Falha ao abrir definição" }
     }
-    Dialog(onDismissRequest = { show = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!clearing) show = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(Modifier.fillMaxSize().padding(LoggerSpace.medium)) {
                 Text(entry.name, style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = { show = false }) { Text("Voltar ao módulo") }
+                TextButton(enabled = !clearing, onClick = { show = false }) { Text("Voltar ao módulo") }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val ecu = module
                 if (ecu == null) {
@@ -122,7 +132,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                 LaunchedEffect(query, group, faults, detail) { listState.scrollToItem(0) }
                 val request = ecu.faults
                 if (request == null) Text("Sem leitura de falhas compatível nesta definição.")
-                else OutlinedButton(enabled = !reading && !state.recording, onClick = {
+                else OutlinedButton(enabled = !reading && !clearing && !state.recording, onClick = {
                     reading = true
                     faults = null
                     detail = emptyList()
@@ -141,6 +151,71 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                         finally { reading = false }
                     }
                 }) { Text(if (reading) "Consultando…" else "Ler falhas do módulo") }
+                val uniqueMatch = state.scans.any {
+                    it.target.target == target && it.identity != null && it.matches.singleOrNull() == entry
+                }
+                val canClear = ecu.canClearFaults && uniqueMatch && state.renaultCompatible &&
+                    state.status.startsWith("Monitorando") && !state.recording && !reading && !clearing
+                val canConfigure = uniqueMatch && state.renaultCompatible &&
+                    state.status.startsWith("Monitorando") && !state.recording && !reading && !clearing
+                if (ecu.configurations.isNotEmpty()) {
+                    OutlinedButton(enabled = canConfigure, onClick = { showConfiguration = true }) { Text("Configurações DDT") }
+                }
+                if (ecu.displayTests.isNotEmpty()) {
+                    OutlinedButton(enabled = canConfigure, onClick = { showActuatorTest = true }) { Text("Testar tela multimídia") }
+                }
+                if (showActuatorTest && ecu.displayTests.isNotEmpty()) {
+                    DdtDisplayTestDialog(ecu, canConfigure, model, ::saveHistory) { showActuatorTest = false }
+                }
+                if (showConfiguration && ecu.configurations.isNotEmpty()) {
+                    val backupIdentity = state.scans.singleOrNull {
+                        it.target.target == target && it.matches.singleOrNull() == entry
+                    }?.identity?.let {
+                        ModuleBackupIdentity(vehicle.id, entry.filename, checkNotNull(ecu.definitionSha256), target, it)
+                    }
+                    DdtConfigurationDialog(ecu, canConfigure, model, backupIdentity, ::saveHistory) { showConfiguration = false }
+                }
+                if (ecu.canClearFaults) {
+                    OutlinedButton(enabled = canClear, onClick = { confirmClear = true }) { Text("Limpar DTCs do módulo") }
+                    if (clearing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (clearStatus.isNotBlank()) Text(clearStatus)
+                }
+                if (confirmClear) AlertDialog(
+                    onDismissRequest = { confirmClear = false },
+                    title = { Text("Limpar DTCs de ${entry.name}?") },
+                    text = {
+                        Text("A limpeza pode apagar registros e quadros congelados deste módulo. " +
+                            "O app registra as falhas antes do comando e consulta o módulo novamente depois.")
+                    },
+                    dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancelar") } },
+                    confirmButton = {
+                        TextButton(enabled = canClear, onClick = {
+                            confirmClear = false
+                            clearing = true
+                            error = null
+                            faults = null
+                            detail = emptyList()
+                            clearStatus = "Identificando a ECU e lendo os DTCs"
+                            scope.launch {
+                                try {
+                                    val result = model.clearDdtFaults(ecu, ::saveHistory)
+                                    faults = result.remaining
+                                    clearStatus = when {
+                                        !result.executed -> "A consulta inicial não retornou DTCs. Nenhuma limpeza foi enviada."
+                                        result.remaining.isEmpty() -> "Limpeza confirmada. A nova leitura não retornou DTCs."
+                                        else -> "Limpeza confirmada. A nova leitura retornou ${result.remaining.size} DTCs."
+                                    }
+                                    saveHistory((listOf(clearStatus) + result.remaining.map(ModuleFaultRecord::label) + result.raw)
+                                        .joinToString("\n"))
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (failure: Exception) {
+                                    clearStatus = "Não foi possível concluir a verificação da limpeza."
+                                    error = failure.message ?: "Falha na operação"
+                                    saveHistory("$clearStatus\n$error")
+                                } finally { clearing = false }
+                            }
+                        }) { Text("Confirmar limpeza") }
+                    })
                 if (history.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     TextButton(onClick = { showHistory = !showHistory }) {
                         Text(if (showHistory) "Fechar histórico" else "Histórico do veículo")
@@ -191,7 +266,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                         Column(Modifier.padding(vertical = LoggerSpace.small)) {
                             Text(fault.label)
                             if (fault.code.length == 6 && ecu.faultDetails.isNotEmpty()) Box {
-                                OutlinedButton(enabled = !reading && !state.recording,
+                                OutlinedButton(enabled = !reading && !clearing && !state.recording,
                                     onClick = { showDetails = true }) { Text("Consultar dados da falha") }
                                 DropdownMenu(expanded = showDetails, onDismissRequest = { showDetails = false }) {
                                     ecu.faultDetails.forEach { template ->

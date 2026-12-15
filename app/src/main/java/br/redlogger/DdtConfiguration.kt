@@ -1,0 +1,165 @@
+package br.redlogger
+
+import java.math.BigInteger
+import java.util.Locale
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+internal data class DdtConfiguration(
+    val field: String,
+    val label: String,
+    val read: DdtRead,
+    val byteCount: Int,
+    val littleEndian: Boolean,
+    val options: List<DdtValueOption>,
+    val decimal: DdtDecimalField?,
+    val packing: DdtPackedField? = null
+) {
+    val did get() = read.requestHex.drop(2)
+    val toggle get() = ddtToggle(options)
+
+    fun payload(input: String): String {
+        val bytes = (packing?.width ?: byteCount) * 2
+        val hex = if (options.isNotEmpty()) {
+            val number = input.toBigIntegerOrNull()
+            require(options.any { it.code == number }) { "Escolha um valor oferecido pela definição" }
+            checkNotNull(number).toString(16).uppercase(Locale.ROOT).padStart(bytes, '0')
+        } else {
+            requireNotNull(decimal).preview(input).removePrefix("0x")
+        }
+        require(hex.length == bytes) { "Valor incompatível com o tamanho do campo" }
+        if (packing != null) return hex
+        return if (littleEndian) hex.chunked(2).asReversed().joinToString("") else hex
+    }
+
+    fun withValue(current: String, input: String): String {
+        val encoded = payload(input)
+        val position = packing ?: return encoded
+        require(current.length == byteCount * 2) { "Registro atual incompleto" }
+        val prefix = read.prefix
+        val merged = position.encode(prefix + current.chunked(2).map { it.toInt(16) }, encoded.toBigInteger(16))
+        return merged.drop(prefix.size).joinToString("", transform = ::hex)
+    }
+
+    fun rawValue(current: String): BigInteger {
+        val position = packing
+        if (position != null) return requireNotNull(position.extract(read.prefix + current.chunked(2).map { it.toInt(16) }))
+        val hex = if (littleEndian) current.chunked(2).asReversed().joinToString("") else current
+        return hex.toBigInteger(16)
+    }
+
+    fun currentPayload(response: String): String {
+        val bytes = requireNotNull(payload(response, read.prefix)) { "Resposta de configuração incompatível" }
+        require(bytes.size == byteCount && bytes.size + read.prefix.size >= read.minimum) {
+            "A leitura não devolveu exatamente os bytes do campo"
+        }
+        return bytes.joinToString("", transform = ::hex)
+    }
+}
+
+internal data class DdtToggle(val on: BigInteger, val off: BigInteger)
+
+internal fun ddtToggle(options: List<DdtValueOption>): DdtToggle? {
+    if (options.size != 2 || options.map { it.code }.toSet() != setOf(BigInteger.ZERO, BigInteger.ONE)) return null
+    val onLabels = setOf("on", "true", "enabled", "active", "ligado", "ativo", "sim", "present",
+        "displayable", "not inhibited", "ativado")
+    val offLabels = setOf("off", "false", "disabled", "inactive", "desligado", "inativo", "nao",
+        "absent", "not displayable", "inhibited", "desativado")
+    val on = options.singleOrNull { diagnosticText(it.label) in onLabels } ?: return null
+    val off = options.singleOrNull { diagnosticText(it.label) in offLabels } ?: return null
+    return DdtToggle(on.code, off.code)
+}
+
+private val displayConfigurationFields = mapOf(
+    "Language_CF" to "Idioma do painel",
+    "Config General_DayLuminosityDefaultValue" to "Luminosidade diurna do HUD",
+    "Config General_NightLuminosityDefaultValue" to "Luminosidade noturna do HUD",
+    "User_1 setting(Brightness)" to "Luminosidade do HUD · perfil 1",
+    "WelcomeSequenceInhibition_CF" to "Sequência de boas-vindas do painel"
+)
+private val bodyConfigurationFields = mapOf(
+    "WELCOME_CF" to "Boas-vindas",
+    "WELCOME_WITH_PUDDLE_CF_S" to "Luzes de cortesia nas boas-vindas",
+    "AMBIENT_LIGHT_FORCED_BY_DAY_CF" to "Iluminação ambiente durante o dia"
+)
+
+internal fun parseDisplayConfigurations(node: JsonObject, reads: List<DdtRead>, definitions: JsonObject,
+    endian: String, body: Boolean = false): List<DdtConfiguration> {
+    val fields = node["sendbyte_dataitems"] as? JsonObject ?: return emptyList()
+    return fields.keys.mapNotNull { field ->
+        val label = if (body) bodyConfigurationFields[field] else displayConfigurationFields[field]
+            ?: Regex("DisplayableLanguage_P[123]_CF\\.([A-Za-z._]+)").matchEntire(field)?.groupValues?.get(1)
+                ?.let { "Idioma no menu · ${it.replace('.', ' ').replace('_', ' ')}" }
+        if (label == null) return@mapNotNull null
+        parseDisplayConfiguration(node, reads, definitions, endian, fields, field, label, body)
+    }
+}
+
+private fun parseDisplayConfiguration(node: JsonObject, reads: List<DdtRead>, definitions: JsonObject,
+    endian: String, fields: JsonObject, field: String, label: String, body: Boolean): DdtConfiguration? {
+    val command = node.identText("sentbytes")?.filterNot(Char::isWhitespace)?.uppercase(Locale.ROOT) ?: return null
+    if (!command.matches(Regex("2E[0-9A-F]{4}([0-9A-F]{2}){1,5}"))) return null
+    val did = command.substring(2, 6)
+    if (node.identText("replybytes")?.filterNot(Char::isWhitespace)?.uppercase(Locale.ROOT) != "6E$did") return null
+    if (node["deny_sds"]?.let { it !is JsonArray || it.isNotEmpty() } == true) return null
+    val writeItem = fields[field] as? JsonObject ?: return null
+    val read = reads.filter { it.requestHex == "22$did" }.singleOrNull() ?: return null
+    if (read.fields.keys != fields.keys) return null
+    val readItem = read.fields[field] as? JsonObject ?: return null
+    val definition = definitions[field] as? JsonObject ?: return null
+    val byteCount = (command.length - 6) / 2
+    if (definition.identText("bytesascii") == "true") return null
+    val packing = ddtPackedField(writeItem, definition, endian) ?: return null
+    if (packing != ddtPackedField(readItem, definition, endian) || packing.start < 3 ||
+        packing.extract(List(3 + byteCount) { 0 }) == null) return null
+    val fullWidth = packing.start == 3 && packing.offset == 0 && packing.bits == byteCount * 8
+    if (!fullWidth && packing.little && packing.bits + packing.offset > 8) return null
+    if (fields.size > 1) {
+        val mask = packing.wireMask()
+        for (other in fields.keys - field) {
+            val data = definitions[other] as? JsonObject ?: return null
+            val write = fields[other] as? JsonObject ?: return null
+            val receive = read.fields[other] as? JsonObject ?: return null
+            val adjacent = ddtPackedField(write, data, endian) ?: return null
+            if (adjacent != ddtPackedField(receive, data, endian) || adjacent.start < 3 ||
+                adjacent.extract(List(3 + byteCount) { 0 }) == null ||
+                (adjacent.little && adjacent.bits + adjacent.offset > 8) ||
+                adjacent.wireMask().any { (byte, bits) -> ((mask[byte] ?: 0) and bits) != 0 }) return null
+        }
+    }
+    val bits = packing.bits
+    val options = ddtOptions(definition).filter {
+        it.code.signum() >= 0 && it.code.bitLength() <= bits &&
+            it.label.lowercase(Locale.ROOT) !in setOf("not used", "predisposal", "reserved", "unused")
+    }
+    val decimal = ddtDecimalField(definition)
+    if (options.isEmpty() && decimal == null) return null
+    if (options.isNotEmpty() && (definition.identText("signed") == "true" || definition.identText("scaled") == "true")) return null
+    if (!fullWidth && field != "User_1 setting(Brightness)" && (field == "Language_CF" || ddtToggle(options) == null)) return null
+    if ((body || field.startsWith("DisplayableLanguage_") || field == "WelcomeSequenceInhibition_CF") &&
+        ddtToggle(options) == null) return null
+    return DdtConfiguration(field, label, read, byteCount, packing.little, options, decimal, packing.takeUnless { fullWidth })
+}
+
+internal data class DdtConfigurationResult(val before: String, val after: String, val changed: Boolean)
+
+internal suspend fun executeDdtConfiguration(ecu: RenaultModule, expected: RenaultIdentity, config: DdtConfiguration,
+    input: String, read: suspend (DdtCanTarget, DdtRead) -> String, audit: (String) -> Unit,
+    write: suspend (String) -> Unit): DdtConfigurationResult {
+    require(config in ecu.configurations) { "Campo de configuração incompatível" }
+    config.payload(input)
+    val identity = scanEcu(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
+    check(identity.identity == expected && identity.matches.singleOrNull() == ecu.module) {
+        "A identificação atual da ECU não corresponde ao módulo confirmado"
+    }
+    val before = config.currentPayload(read(ecu.target, config.read))
+    val desired = config.withValue(before, input)
+    audit("${config.label} · valor anterior 0x$before · valor solicitado 0x$desired")
+    if (before == desired) return DdtConfigurationResult(before, before, false)
+    write(desired)
+    audit("${config.label} · ECU confirmou a escrita · verificando por leitura")
+    val after = config.currentPayload(read(ecu.target, config.read))
+    audit("${config.label} · valor lido após gravação 0x$after")
+    check(after == desired) { "A nova leitura retornou 0x$after. O valor solicitado era 0x$desired." }
+    return DdtConfigurationResult(before, after, true)
+}
