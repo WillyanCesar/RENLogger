@@ -396,12 +396,17 @@ internal class LoggerModel(private val app: Application) {
         }
 
     suspend fun configureDdt(ecu: RenaultModule, field: DdtConfiguration, input: String,
+        audit: (String) -> Unit, backup: ModuleBackup? = null): DdtConfigurationResult =
+        configureDdtChanges(ecu, listOf(DdtConfigurationChange(field, input)), audit, backup)
+
+    suspend fun configureDdtChanges(ecu: RenaultModule, changes: List<DdtConfigurationChange>,
         audit: (String) -> Unit, backup: ModuleBackup? = null): DdtConfigurationResult = withContext(Dispatchers.Main.immediate) {
+        val field = validateDdtChanges(changes)
         val current = state.value
         check(current.renaultCompatible && current.status.startsWith("Monitorando")) {
             "Conecte o scanner em CAN antes de gravar a configuração"
         }
-        require(field in ecu.configurations && ecu.target.tx.length == current.protocol.canIdLength) {
+        require(changes.all { it.field in ecu.configurations } && ecu.target.tx.length == current.protocol.canIdLength) {
             "A configuração não é compatível com o módulo ou o protocolo selecionado"
         }
         val observed = current.scans.singleOrNull { it.target.target == ecu.target }
@@ -409,22 +414,24 @@ internal class LoggerModel(private val app: Application) {
             "A gravação exige uma única definição confirmada na varredura"
         }
         if (backup != null) {
+            val change = requireNotNull(changes.singleOrNull()) { "Restaure um campo do backup por vez" }
             val profiles = VehicleProfiles(app.getSharedPreferences("ren-vehicle-profiles", 0))
             val currentVehicle = profiles.selected(profiles.load())
             val expected = ModuleBackupIdentity(currentVehicle.id, ecu.module.filename,
                 checkNotNull(ecu.definitionSha256), ecu.target, identity)
-            require(ddtRestoreValues(backup, expected, listOf(field)).singleOrNull()?.input == input) {
+            require(ddtRestoreValues(backup, expected, listOf(field)).singleOrNull()?.input == change.input) {
                 "O backup não contém o valor selecionado em formato restaurável"
             }
         }
+        val labels = changes.joinToString(", ") { it.field.label }
         submitDdt { link, ensureRequested ->
-            executeDdtConfiguration(ecu, identity, field, input,
+            executeDdtChanges(ecu, identity, changes,
                 read = { address, request -> readDdtResponse(link, address, request, restore = current.protocol) },
                 audit = audit,
                 write = { value ->
                     ensureRequested()
                     check(state.value.scans.any { it === observed }) { "A identificação do módulo mudou durante a consulta" }
-                    audit("${field.label} · envio autorizado · confirmação pendente")
+                    audit("$labels · envio autorizado · confirmação pendente")
                     writeDdtConfiguration(link, ecu.target, current.protocol, field, value)
                 })
         }

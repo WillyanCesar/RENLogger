@@ -35,7 +35,8 @@ internal fun DdtLayoutExplorer(
     open: suspend (String, String?) -> DdtWorkspace,
     connected: Boolean,
     readLive: suspend (DdtCanTarget, DdtRead) -> String,
-    section: DdtSection? = null
+    section: DdtSection? = null,
+    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, () -> Unit) -> Unit)? = null
 ) {
     var show by remember(key) { mutableStateOf(false) }
     TextButton(onClick = { show = true }) { Text(section?.label ?: "Abrir telas DDT") }
@@ -69,7 +70,7 @@ internal fun DdtLayoutExplorer(
                     } else if (screen == null) {
                         DdtScreenList(loaded, section, query, { query = it }, { selected = it })
                     } else {
-                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive, section) }
+                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive, section, configure) }
                     }
                 }
                 HorizontalDivider()
@@ -134,18 +135,31 @@ private fun DdtScreenList(
 @Composable
 private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     target: DdtCanTarget?, connected: Boolean, readLive: suspend (DdtCanTarget, DdtRead) -> String,
-    section: DdtSection? = null
+    section: DdtSection? = null,
+    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, () -> Unit) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var workshopAction by remember { mutableStateOf<DdtAction?>(null) }
     var fetching by remember { mutableStateOf(false) }
     var showCustomization by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<List<DdtConfigurationChange>?>(null) }
     val customization = remember(screen, workspace) {
         (screen.inputs.map { it.request } + screen.actions.flatMap { it.requests }).distinct()
             .mapNotNull { workspace.reader?.customization(it) }
     }
     if (showCustomization && customization.isNotEmpty()) {
-        DdtCustomizationDialog(customization) { showCustomization = false }
+        val module = workspace.module
+        DdtCustomizationDialog(customization, module?.configurations.orEmpty(),
+            configure = if (connected && configure != null && module != null) {
+                { changes -> draft = changes }
+            } else null) {
+            draft = null
+            showCustomization = false
+        }
+        val pending = draft
+        if (pending != null && configure != null && module != null) {
+            configure(module, pending) { draft = null }
+        }
     }
     var decimalRaw by remember { mutableStateOf(false) }
     val captures = remember { mutableStateMapOf<DdtRead, String>() }

@@ -6,6 +6,24 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class DdtCustomizationTest {
+    @Test fun offersLiveReviewForACompatibleFieldFromTheSameWriteRequest() {
+        val root = Json.parseToJsonElement("""{
+            "requests":[{"name":"READ","sentbytes":"220101","minbytes":4,
+                "receivebyte_dataitems":{"Language_CF":{"firstbyte":4}}},
+                {"name":"WRITE","sentbytes":"2E010100","replybytes":"6E0101",
+                "sendbyte_dataitems":{"Language_CF":{"firstbyte":4}}}],
+            "data":{"Language_CF":{"lists":{"11":"Français","27":"Português"}}}}""").jsonObject
+        val reader = DdtReader(root)
+        val configs = reader.displayConfigurations()
+        val request = requireNotNull(reader.customization("WRITE"))
+        val field = request.fields.single()
+        assertEquals(listOf(DdtConfigurationChange(configs.single(), "27")),
+            approvedDdtDraft(configs, request, mapOf(field to "27")))
+        assertNull(approvedDdtDraft(configs, request.copy(name = "OUTRO"), mapOf(field to "27")))
+        assertNull(approvedDdtDraft(configs, request, mapOf(field to "99")))
+        assertNull(approvedDdtDraft(configs, request, emptyMap()))
+    }
+
     @Test fun editsTwoFieldsWithoutChangingCommandOrNeighboringBits() {
         val reader = DdtReader(Json.parseToJsonElement("""{
             "requests":[{"name":"Write","sentbytes":"2E0101AA55","sendbyte_dataitems":{

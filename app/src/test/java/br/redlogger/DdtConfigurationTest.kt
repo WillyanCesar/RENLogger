@@ -55,4 +55,54 @@ class DdtConfigurationTest {
         }
         assertEquals(1, writes)
     }
+
+    @Test fun reviewsAndWritesTwoTogglesInOneRegisterWhilePreservingOtherBits() = runBlocking {
+        val first = "DisplayableLanguage_P2_CF.French"
+        val second = "DisplayableLanguage_P2_CF.English"
+        val positions = """{"$first":{"firstbyte":4,"bitoffset":7},"$second":{"firstbyte":4,"bitoffset":6}}"""
+        val toggle = """{"bitscount":1,"lists":{"0":"Not displayable","1":"Displayable"}}"""
+        val root = Json.parseToJsonElement("""{"requests":[
+            {"name":"read","sentbytes":"220111","minbytes":4,"receivebyte_dataitems":$positions},
+            {"name":"write","sentbytes":"2E011100","replybytes":"6E0111","sendbyte_dataitems":$positions}],
+            "data":{"$first":$toggle,"$second":$toggle}}""").jsonObject
+        val entry = CatalogModule("cluster.json", "Painel", "Cluster", "CAN", "7A", identities = setOf(identity))
+        val module = RenaultModule(entry, injectionCanTarget, root)
+        val request = requireNotNull(module.reader.customization("write"))
+        val fields = request.fields.associateBy { it.name }
+        val draft = requireNotNull(approvedDdtDraft(module.configurations, request,
+            mapOf(fields.getValue(first) to "0", fields.getValue(second) to "1")))
+
+        val french = draft[0].field
+        val english = draft[1].field
+        assertThrows(IllegalArgumentException::class.java) {
+            validateDdtChanges(listOf(draft[0], draft[1].copy(field = english.copy(packing = french.packing))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateDdtChanges(listOf(draft[0], draft[1].copy(field = english.copy(writeRequest = "outro"))))
+        }
+
+        var live = "A1"
+        val calls = mutableListOf<String>()
+        val result = executeDdtChanges(module, identity, draft, read = { _, read ->
+            calls += read.requestHex
+            if (read.requestHex == "2180") signature else "620111$live"
+        }, audit = {}, write = { value -> calls += "2E0111$value"; live = value })
+        assertEquals(DdtConfigurationResult("A1", "A2", true), result)
+        assertEquals(listOf("2180", "220111", "2E0111A2", "220111"), calls)
+
+        calls.clear()
+        live = "A1"
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                executeDdtChanges(module, identity, draft, read = { _, read ->
+                    calls += read.requestHex
+                    if (read.requestHex == "2180") signature else "620111$live"
+                }, audit = {}, write = { value ->
+                    calls += "2E0111$value"
+                    live = "A6"
+                })
+            }
+        }
+        assertEquals(listOf("2180", "220111", "2E0111A2", "220111"), calls)
+    }
 }

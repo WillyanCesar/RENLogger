@@ -13,7 +13,8 @@ internal data class DdtConfiguration(
     val littleEndian: Boolean,
     val options: List<DdtValueOption>,
     val decimal: DdtDecimalField?,
-    val packing: DdtPackedField? = null
+    val packing: DdtPackedField? = null,
+    val writeRequest: String? = null
 ) {
     val did get() = read.requestHex.drop(2)
     val toggle get() = ddtToggle(options)
@@ -138,28 +139,68 @@ private fun parseDisplayConfiguration(node: JsonObject, reads: List<DdtRead>, de
     if (!fullWidth && field != "User_1 setting(Brightness)" && (field == "Language_CF" || ddtToggle(options) == null)) return null
     if ((body || field.startsWith("DisplayableLanguage_") || field == "WelcomeSequenceInhibition_CF") &&
         ddtToggle(options) == null) return null
-    return DdtConfiguration(field, label, read, byteCount, packing.little, options, decimal, packing.takeUnless { fullWidth })
+    return DdtConfiguration(field, label, read, byteCount, packing.little, options, decimal,
+        packing.takeUnless { fullWidth }, node.identText("name"))
+}
+
+internal data class DdtConfigurationChange(val field: DdtConfiguration, val input: String)
+
+internal fun approvedDdtDraft(configurations: List<DdtConfiguration>, request: DdtCustomization,
+    changes: Map<DdtCustomizationField, String>): List<DdtConfigurationChange>? {
+    val draft = changes.map { (field, input) ->
+        if (field !in request.fields) return null
+        val config = configurations.singleOrNull { it.field == field.name && it.writeRequest == request.name } ?: return null
+        DdtConfigurationChange(config, input)
+    }
+    return runCatching { validateDdtChanges(draft); draft }.getOrNull()
+}
+
+internal fun validateDdtChanges(changes: List<DdtConfigurationChange>): DdtConfiguration {
+    require(changes.isNotEmpty()) { "Selecione ao menos um campo" }
+    val first = changes.first().field
+    require(changes.map { it.field.field }.distinct().size == changes.size) { "Campo repetido" }
+    val touched = mutableMapOf<Int, Int>()
+    for ((field, input) in changes) {
+        require(field.read == first.read && field.byteCount == first.byteCount &&
+            field.writeRequest == first.writeRequest) { "Os campos devem pertencer à mesma requisição" }
+        field.payload(input)
+        if (changes.size > 1) {
+            val position = requireNotNull(field.packing) { "O campo ocupa o registro inteiro" }
+            for ((byte, mask) in position.wireMask()) {
+                val occupied = touched[byte] ?: 0
+                require((occupied and mask) == 0) { "Campos sobrepostos" }
+                touched[byte] = occupied or mask
+            }
+        }
+    }
+    return first
 }
 
 internal data class DdtConfigurationResult(val before: String, val after: String, val changed: Boolean)
 
 internal suspend fun executeDdtConfiguration(ecu: RenaultModule, expected: RenaultIdentity, config: DdtConfiguration,
     input: String, read: suspend (DdtCanTarget, DdtRead) -> String, audit: (String) -> Unit,
+    write: suspend (String) -> Unit): DdtConfigurationResult =
+    executeDdtChanges(ecu, expected, listOf(DdtConfigurationChange(config, input)), read, audit, write)
+
+internal suspend fun executeDdtChanges(ecu: RenaultModule, expected: RenaultIdentity,
+    changes: List<DdtConfigurationChange>, read: suspend (DdtCanTarget, DdtRead) -> String, audit: (String) -> Unit,
     write: suspend (String) -> Unit): DdtConfigurationResult {
-    require(config in ecu.configurations) { "Campo de configuração incompatível" }
-    config.payload(input)
+    val config = validateDdtChanges(changes)
+    require(changes.all { it.field in ecu.configurations }) { "Campo de configuração incompatível" }
     val identity = scanEcu(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
     check(identity.identity == expected && identity.matches.singleOrNull() == ecu.module) {
         "A identificação atual da ECU não corresponde ao módulo confirmado"
     }
     val before = config.currentPayload(read(ecu.target, config.read))
-    val desired = config.withValue(before, input)
-    audit("${config.label} · valor anterior 0x$before · valor solicitado 0x$desired")
+    val desired = changes.fold(before) { current, change -> change.field.withValue(current, change.input) }
+    val labels = changes.joinToString(", ") { it.field.label }
+    audit("$labels · registro anterior 0x$before · registro solicitado 0x$desired")
     if (before == desired) return DdtConfigurationResult(before, before, false)
     write(desired)
-    audit("${config.label} · ECU confirmou a escrita · verificando por leitura")
+    audit("$labels · ECU confirmou a escrita · verificando por leitura")
     val after = config.currentPayload(read(ecu.target, config.read))
-    audit("${config.label} · valor lido após gravação 0x$after")
+    audit("$labels · registro lido após gravação 0x$after")
     check(after == desired) { "A nova leitura retornou 0x$after. O valor solicitado era 0x$desired." }
     return DdtConfigurationResult(before, after, true)
 }

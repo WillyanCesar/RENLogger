@@ -16,12 +16,14 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: LoggerModel,
-    identity: ModuleBackupIdentity?, audit: (String) -> Unit, close: () -> Unit) {
+    identity: ModuleBackupIdentity?, audit: (String) -> Unit,
+    initialField: DdtConfiguration = ecu.configurations.first(),
+    initialInput: String = "", close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var field by remember { mutableStateOf(ecu.configurations.first()) }
+    var field by remember { mutableStateOf(initialField) }
     var fieldMenu by remember { mutableStateOf(false) }
     var optionMenu by remember { mutableStateOf(false) }
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(initialInput) }
     var before by remember(field) { mutableStateOf("") }
     var currentCode by remember(field) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -61,11 +63,7 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
     val encoded = remember(field, input) { runCatching { field.payload(input) }.getOrNull() }
     val choice = field.options.firstOrNull { it.code.toString() == input }
     val toggle = field.toggle
-    val display = when (input) {
-        toggle?.on?.toString() -> "Ligado"
-        toggle?.off?.toString() -> "Desligado"
-        else -> choice?.label ?: listOf(input, field.decimal?.unit.orEmpty()).filter(String::isNotBlank).joinToString(" ")
-    }
+    val display = ddtConfigurationValueLabel(field, input)
     val canApply = ready && !busy && encoded != null && (restoreSource == null || restoreSource?.identity == identity)
     AlertDialog(onDismissRequest = { if (!busy && !confirm) close() },
         title = { Text("Configurações DDT") },
@@ -204,5 +202,62 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
                     } finally { busy = false }
                 }
             }) { Text("Confirmar gravação") }
+        })
+}
+
+private fun ddtConfigurationValueLabel(field: DdtConfiguration, input: String): String {
+    val toggle = field.toggle
+    return when (input) {
+        toggle?.on?.toString() -> "Ligado"
+        toggle?.off?.toString() -> "Desligado"
+        else -> field.options.firstOrNull { it.code.toString() == input }?.label
+            ?: listOf(input, field.decimal?.unit.orEmpty()).filter(String::isNotBlank).joinToString(" ")
+    }
+}
+
+@Composable
+internal fun DdtConfigurationBatchDialog(ecu: RenaultModule, changes: List<DdtConfigurationChange>,
+    ready: Boolean, model: LoggerModel, audit: (String) -> Unit, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(changes) { mutableStateOf(false) }
+    var status by remember(changes) { mutableStateOf("") }
+    var error by remember(changes) { mutableStateOf("") }
+    val labels = changes.joinToString(", ") { it.field.label }
+    AlertDialog(onDismissRequest = { if (!busy) close() },
+        title = { Text("Revisar gravação na ECU") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                Text(ecu.module.name)
+                for ((field, input) in changes) {
+                    Text("${field.label} · ${ddtConfigurationValueLabel(field, input)}")
+                }
+                Text("O app vai preservar os demais campos e conferir o registro inteiro após a gravação.")
+                if (!ready) Text("Conecte o adaptador e confirme a ECU pela varredura.")
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (status.isNotBlank()) Text(status)
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Fechar") } },
+        confirmButton = {
+            if (status.isBlank() && error.isBlank()) {
+                TextButton(enabled = ready && !busy, onClick = {
+                    if (busy) return@TextButton
+                    busy = true
+                    scope.launch {
+                        try {
+                            val result = model.configureDdtChanges(ecu, changes, audit)
+                            status = if (result.changed) "Alterações aplicadas e confirmadas por leitura."
+                                else "A ECU já estava configurada com esses valores."
+                            audit("$labels · $status")
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            error = e.message ?: "Falha ao confirmar gravação"
+                            audit("$labels · operação sem confirmação final · $error")
+                        } finally { busy = false }
+                    }
+                }) { Text("Confirmar gravação") }
+            }
         })
 }

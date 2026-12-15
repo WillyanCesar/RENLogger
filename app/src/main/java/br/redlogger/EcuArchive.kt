@@ -468,14 +468,46 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                                 definition = DdtEntry(entry.filename, entry.group, ecu = entry.name, protocol = entry.protocol, tx = target?.tx, rx = target?.rx),
                                 open = { layout, _ ->
                                     withContext(Dispatchers.IO) {
-                                        val definition = Json.parseToJsonElement(archive.entry(entry.filename)).jsonObject
+                                        val rawDefinition = archive.entry(entry.filename)
+                                        val definition = Json.parseToJsonElement(rawDefinition).jsonObject
                                         val screens = Json.parseToJsonElement(archive.entry(layout)).jsonObject
-                                        DdtWorkspace(parseDdtLayout(screens), DdtReader(definition))
+                                        val module = target?.takeIf { address ->
+                                            val obd = definition["obd"] as? JsonObject
+                                            obd != null && catalogCanTarget(entry, obd, state.protocol) == address &&
+                                                scanResults.any { result -> result.target.target == address &&
+                                                    result.identity != null && result.matches.singleOrNull() == entry }
+                                        }?.let { RenaultModule(entry, it, definition, definitionDigest(rawDefinition)) }
+                                        DdtWorkspace(parseDdtLayout(screens), module?.reader ?: DdtReader(definition), module)
                                     }
                                 },
                                 connected = canScan && target != null,
                                 readLive = readIdentity,
-                                section = section
+                                section = section,
+                                configure = { ecu, changes, close ->
+                                    val scan = state.scans.singleOrNull {
+                                        it.target.target == ecu.target && it.matches.singleOrNull() == entry
+                                    }
+                                    val profiles = remember(context) {
+                                        VehicleProfiles(context.getSharedPreferences("ren-vehicle-profiles", 0))
+                                    }
+                                    val vehicle = remember(ecu) { profiles.selected(profiles.load()) }
+                                    val history = remember(context) {
+                                        context.getSharedPreferences("ren-module-fault-history", 0)
+                                    }
+                                    val historyKey = moduleHistoryKey(vehicle.id, entry.filename, ecu.target)
+                                    val identity = scan?.identity?.let {
+                                        ModuleBackupIdentity(vehicle.id, entry.filename, checkNotNull(ecu.definitionSha256), ecu.target, it)
+                                    }
+                                    val ready = canScan && identity != null
+                                    val audit: (String) -> Unit = { appendModuleHistory(history, historyKey, it) }
+                                    val single = changes.singleOrNull()
+                                    if (single != null) {
+                                        DdtConfigurationDialog(ecu, ready, model, identity, audit,
+                                            initialField = single.field, initialInput = single.input, close = close)
+                                    } else {
+                                        DdtConfigurationBatchDialog(ecu, changes, ready, model, audit, close)
+                                    }
+                                }
                             )
                         }
                     }

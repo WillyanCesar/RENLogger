@@ -10,11 +10,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 @Composable
-internal fun DdtCustomizationDialog(requests: List<DdtCustomization>, close: () -> Unit) {
+internal fun DdtCustomizationDialog(requests: List<DdtCustomization>,
+    configurations: List<DdtConfiguration> = emptyList(),
+    configure: ((List<DdtConfigurationChange>) -> Unit)? = null, close: () -> Unit) {
     var selected by remember { mutableStateOf(requests.first()) }
     var menu by remember { mutableStateOf(false) }
     val changes = remember(selected) { mutableStateMapOf<DdtCustomizationField, String>() }
     val preview = remember(selected, changes.toMap()) { runCatching { selected.preview(changes.toMap()) } }
+    val draft = if (configure != null && preview.isSuccess) approvedDdtDraft(configurations, selected, changes.toMap())
+        else null
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(Modifier.fillMaxSize().padding(LoggerSpace.medium),
@@ -35,6 +39,11 @@ internal fun DdtCustomizationDialog(requests: List<DdtCustomization>, close: () 
                 Text("Requisição montada")
                 preview.onSuccess { TechnicalText(it) }.onFailure {
                     Text(it.message ?: "Valor incompatível", color = MaterialTheme.colorScheme.error)
+                }
+                if (draft != null && configure != null) {
+                    Button(onClick = { configure(draft) }) { Text("Revisar gravação na ECU") }
+                } else if (configure != null && changes.isNotEmpty() && preview.isSuccess) {
+                    Text("A seleção atual está disponível para prévia offline.")
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     items(selected.fields, key = { it.name }) { field ->
