@@ -48,7 +48,9 @@ internal fun DdtExplorer(key: String, open: suspend (String) -> DdtReader) {
                         items(readings) { reading ->
                             Text(reading.name)
                             DdtItemHelp(reading.name, DdtItemRole.Parameter, reader?.fieldComment(reading.name))
-                            TechnicalText(reading.value?.let { "$it ${reading.unit}".trimEnd() } ?: "Indisponível")
+                            TechnicalText(reading.value?.let { formatMeasurement(it, reading.unit,
+                                isOxygenVoltageField("${reading.name} ${reader?.fieldComment(reading.name).orEmpty()}", reading.unit)) }
+                                ?: "Indisponível")
                             HorizontalDivider()
                         }
                     }
@@ -94,16 +96,19 @@ internal fun SessionStatistics(review: SessionReview, baseline: Pair<SavedSessio
         val previous = baseline?.second?.statistics?.get(signal.pid)
         if (current == null && previous == null) continue
         HorizontalDivider()
-        Text("${signal.name} · ${signal.definition.unit}", style = MaterialTheme.typography.titleSmall)
+        val oxygen = signal.isOxygenVoltage()
+        fun shown(value: Double?) = if (oxygen && value != null) formatMillivolts(value * 1000) else formatted(value)
+        val unit = if (oxygen) "mV" else signal.definition.unit
+        Text("${signal.name} · $unit", style = MaterialTheme.typography.titleSmall)
         if (current != null) {
-            TechnicalText("Mín. ${formatted(current.minimum)}   Méd. ${formatted(current.average)}   Máx. ${formatted(current.maximum)}")
+            TechnicalText("Mín. ${shown(current.minimum)}   Méd. ${shown(current.average)}   Máx. ${shown(current.maximum)}")
             Text("${current.valid} válidas · ${current.invalid} indisponíveis")
         } else Text("Sinal ausente nesta sessão")
         if (baseline != null) {
             val now = current?.average
             val before = previous?.average
             val delta = if (now != null && before != null) now - before else null
-            TechnicalText("Média ref. ${formatted(before)}   Dif. ${formatted(delta)}")
+            TechnicalText("Média ref. ${shown(before)}   Dif. ${shown(delta)}")
         }
     }
 }

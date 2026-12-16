@@ -4,9 +4,34 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RenaultOxygenTest {
+    @Test fun pollsSanderoBothWaysWithoutCatalogOrIdentification() = runBlocking {
+        val watches = sanderoOxygenWatches()
+        assertEquals(listOf("222449", "22244A"), watches.values.map { it.read.requestHex })
+        val before = watches.getValue(signals.single { it.pid == 0x14 })
+        val after = watches.getValue(signals.single { it.pid == 0x15 })
+        val missing = pollGroup(listOf(before)) { _, _ -> throw DdtNoResponse() }
+        val healthy = pollGroup(listOf(after)) { target, read ->
+            assertEquals(injectionCanTarget, target)
+            assertEquals("22244A", read.requestHex)
+            "62244A02D0"
+        }
+        assertEquals(null, missing.getValue(before.id).oxygenVolts())
+        assertEquals(0.72, requireNotNull(healthy.getValue(after.id).oxygenVolts()), 0.00001)
+    }
+    @Test fun displaysSensorVoltagesInMillivoltsWithoutRescalingMillivoltReadings() {
+        assertEquals("720 mV", formatMeasurement("0.72", "V", oxygen = true))
+        assertEquals("720 mV", formatMeasurement("720", "mV", oxygen = true))
+        assertEquals("13.8 V", formatMeasurement("13.8", "V"))
+        assertEquals("1.02", formatMeasurement("1.02", "", oxygen = true))
+        assertTrue(isOxygenVoltageField("Tension sonde oxygène amont", "V"))
+        assertFalse(isOxygenVoltageField("Tension chauffage sonde oxygène", "V"))
+        assertFalse(isOxygenVoltageField("Courant sonde oxygène", "mA"))
+    }
     @Test fun identifiesUegoCurrentAndRequestedLambdaByNameAndUnit() {
         val root = Json.parseToJsonElement("""{
             "requests":[{"name":"O2","sentbytes":"222501","minbytes":5,

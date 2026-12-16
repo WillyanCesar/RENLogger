@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: LoggerModel,
     identity: ModuleBackupIdentity?, audit: (String) -> Unit,
     initialField: DdtConfiguration = ecu.configurations.first(),
-    initialInput: String = "", close: () -> Unit) {
+    initialInput: String = "", contextual: Boolean = false, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var field by remember { mutableStateOf(initialField) }
     var fieldMenu by remember { mutableStateOf(false) }
@@ -66,11 +66,11 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
     val display = ddtConfigurationValueLabel(field, input)
     val canApply = ready && !busy && encoded != null && (restoreSource == null || restoreSource?.identity == identity)
     AlertDialog(onDismissRequest = { if (!busy && !confirm) close() },
-        title = { Text("Configurações DDT") },
+        title = { Text(if (contextual) field.label else "Configurações DDT") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                 Text(ecu.module.name)
-                OutlinedButton(enabled = identity != null && !busy, onClick = {
+                if (!contextual) OutlinedButton(enabled = identity != null && !busy, onClick = {
                     openBackup.launch(arrayOf("application/json", "application/octet-stream", "text/*"))
                 }) { Text("Abrir backup DDT") }
                 if (restorables.isNotEmpty() && backup?.identity == identity) Box {
@@ -89,7 +89,7 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
                     }
                 }
                 restoreSource?.let { Text("Valor do backup · ${it.created}") }
-                Box {
+                if (!contextual) Box {
                     OutlinedButton(enabled = !busy, onClick = { fieldMenu = true }) { Text(field.label) }
                     DropdownMenu(expanded = fieldMenu, onDismissRequest = { fieldMenu = false }) {
                         ecu.configurations.forEach { option ->
@@ -113,7 +113,7 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
                         try {
                             val raw = model.readDdt(ecu.target, field.read)
                             val stored = field.currentPayload(raw)
-                            val value = ecu.reader.decode(field.read, raw).singleOrNull()
+                            val value = ecu.reader.decode(field.read, raw).singleOrNull { it.name == field.field }
                             val code = field.rawValue(stored)
                             currentCode = code.toString()
                             before = when (code) {
@@ -223,27 +223,23 @@ internal fun DdtConfigurationBatchDialog(ecu: RenaultModule, changes: List<DdtCo
     var status by remember(changes) { mutableStateOf("") }
     var error by remember(changes) { mutableStateOf("") }
     val labels = changes.joinToString(", ") { it.field.label }
-    AlertDialog(onDismissRequest = { if (!busy) close() },
-        title = { Text("Revisar gravação na ECU") },
-        text = {
+    LoggerDialog(if (status.isBlank()) "Revisar gravação" else "Gravação confirmada",
+        ecu.module.name, "Configurações", { if (!busy) close() }, if (ready) "Conectado" else "Offline") {
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                Text(ecu.module.name)
+                Text(if (status.isBlank()) "Alterações solicitadas" else "Valores verificados",
+                    style = MaterialTheme.typography.titleMedium)
                 for ((field, input) in changes) {
-                    Text("${field.label} · ${ddtConfigurationValueLabel(field, input)}")
+                    LoggerRow(field.label, value = ddtConfigurationValueLabel(field, input))
                 }
-                Text("O app vai preservar os demais campos e conferir o registro inteiro após a gravação.")
+                LoggerNotice(if (status.isBlank()) "Verificação após gravar" else "Leitura de confirmação",
+                    status.ifBlank { "O app preserva os demais campos e confere o registro por leitura." })
                 if (!ready) Text("Conecte o adaptador e confirme a ECU pela varredura.")
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (status.isNotBlank()) Text(status)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Fechar") } },
-        confirmButton = {
             if (status.isBlank() && error.isBlank()) {
-                TextButton(enabled = ready && !busy, onClick = {
-                    if (busy) return@TextButton
+                Button(enabled = ready && !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                    if (busy) return@Button
                     busy = true
                     scope.launch {
                         try {
@@ -259,5 +255,9 @@ internal fun DdtConfigurationBatchDialog(ecu: RenaultModule, changes: List<DdtCo
                     }
                 }) { Text("Confirmar gravação") }
             }
-        })
+                FilledTonalButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = close) {
+                    Text("Voltar às configurações")
+                }
+            }
+    }
 }

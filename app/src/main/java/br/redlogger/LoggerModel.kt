@@ -187,6 +187,8 @@ internal class LoggerModel(private val app: Application) {
         if (job != null) return
         val renaultCompatible = !simulated && protocol.canIdLength > 0
         val autoOxygen = renaultCompatible && protocol == ElmProtocol.CAN_11_500
+        val profiles = VehicleProfiles(app.getSharedPreferences("ren-vehicle-profiles", 0))
+        val sandero = autoOxygen && profiles.selected(profiles.load()).usesSanderoOxygenProfile()
         faultsRequested = false
         freezeRequested = false
         marker = null
@@ -234,7 +236,15 @@ internal class LoggerModel(private val app: Application) {
                         val obd = Obd(it, protocol)
                         val adapter = obd.setup()
                         mutable.update { current -> current.copy(status = "Verificando comunicação") }
-                        val oxygen = if (autoOxygen) identifyOxygen(it) else emptyMap()
+                        val oxygen = when {
+                            sandero -> sanderoOxygenWatches().also {
+                                mutable.update { state ->
+                                    state.copy(oxygenStatus = "Sandero 1.0 SCe · Renault DDT · pré 222449 · pós 22244A")
+                                }
+                            }
+                            autoOxygen -> identifyOxygen(it)
+                            else -> emptyMap()
+                        }
                         val supported = try {
                             obd.discover()
                         } catch (failure: IllegalStateException) {
@@ -247,6 +257,8 @@ internal class LoggerModel(private val app: Application) {
                         check(profile.isNotEmpty() || renaultCompatible) { "Nenhum parâmetro compatível encontrado" }
                         val oxygenGroups = watchGroups(oxygen.values.toList())
                         val oxygenSignals = oxygen.entries.associate { (signal, watch) -> watch.id to signal }
+                        val oxygenRetry = ElmReadBackoff<String>()
+                        val obdRetry = ElmReadBackoff<Int>()
                         var previousOxygenCycle: Long? = null
                         val detected = obd.detectedProtocol()
                         val adapterLabel = buildString {
@@ -257,17 +269,21 @@ internal class LoggerModel(private val app: Application) {
                         mutable.update { current -> current.copy(status = "Monitorando · $adapterLabel") }
                         var cursor = 0
                         while (isActive) {
-                            if (oxygenGroups.isNotEmpty()) {
+                            val dueOxygen = oxygenGroups.filter { group ->
+                                oxygenRetry.isDue(group.first().read.requestHex, SystemClock.elapsedRealtime())
+                            }
+                            if (dueOxygen.isNotEmpty()) {
                                 val now = SystemClock.elapsedRealtime()
                                 previousOxygenCycle?.let { previous ->
                                     mutable.update { current -> current.copy(oxygenHz = 1000.0 / (now - previous).coerceAtLeast(1)) }
                                 }
                                 previousOxygenCycle = now
-                                for (group in oxygenGroups) {
+                                for (group in dueOxygen) {
                                     val readings = pollGroup(group) { address, request ->
-                                        readDdtResponse(it, address, request, defaultAddressConfigured = true,
-                                            retryNoData = true)
+                                        readDdtResponse(it, address, request, defaultAddressConfigured = true)
                                     }
+                                    oxygenRetry.received(group.first().read.requestHex,
+                                        readings.values.any { it.oxygenVolts() != null }, SystemClock.elapsedRealtime())
                                     for (watch in group) {
                                         val reading = readings.getValue(watch.id)
                                         val value = reading.oxygenVolts()
@@ -279,7 +295,11 @@ internal class LoggerModel(private val app: Application) {
                                 }
                             }
                             for (signal in profile.ifEmpty { listOf(null) }) {
-                                if (signal != null) saveSample(obd.sample(signal) { SystemClock.elapsedRealtime() - start }, source)
+                                if (signal != null && obdRetry.isDue(signal.pid, SystemClock.elapsedRealtime())) {
+                                    val sample = obd.sample(signal) { SystemClock.elapsedRealtime() - start }
+                                    obdRetry.received(signal.pid, sample.value != null, SystemClock.elapsedRealtime())
+                                    saveSample(sample, source)
+                                }
                                 if (state.value.vinReading) {
                                     val result = obd.vehicleVin() ?: "VIN indisponível nesta resposta"
                                     mutable.update { it.copy(vin = result, vinReading = false) }
@@ -616,16 +636,24 @@ internal class LoggerModel(private val app: Application) {
             mutable.update { it.copy(oxygenStatus = "Baixe a base ECU em ECUs e reconecte para ler as sondas Renault.") }
             return emptyMap()
         }
-        val result = scanEcu(EcuScanTarget(injectionCanTarget, emptyList())) { target, read ->
+        val archive = EcuArchive(file)
+        val candidates = try {
+            withContext(Dispatchers.IO) {
+                archive.modules().filter { it.hasDefinition && it.address.equals("7A", true) && it.protocol.equals("CAN", true) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            mutable.update { it.copy(oxygenStatus = "Falha ao ler a base ECU: ${failure.message}") }
+            return emptyMap()
+        }
+        val result = scanEcu(EcuScanTarget(injectionCanTarget, candidates)) { target, read ->
             readDdtResponse(link, target, read, defaultAddressConfigured = true)
         }
         val module = try {
             withContext(Dispatchers.IO) {
-                val archive = EcuArchive(file)
-                val matches = result.identity?.let(archive::injectionMatches).orEmpty()
-                val filename = matches.singleOrNull() ?: return@withContext null
-                val entry = archive.modules().single { it.filename == filename }
-                val root = kotlinx.serialization.json.Json.parseToJsonElement(archive.entry(filename))
+                val entry = result.matches.singleOrNull() ?: return@withContext null
+                val root = kotlinx.serialization.json.Json.parseToJsonElement(archive.entry(entry.filename))
                 RenaultModule(entry, injectionCanTarget, root as kotlinx.serialization.json.JsonObject)
             }
         } catch (cancelled: CancellationException) {
@@ -636,7 +664,7 @@ internal class LoggerModel(private val app: Application) {
         }
         val watches = module?.oxygenWatches().orEmpty()
         val description = when {
-            module == null -> "ECU de injeção sem definição identificada de forma única."
+            module == null -> "Injeção · ${result.message}"
             watches.isEmpty() -> "${module.module.name}: tensão das sondas indisponível na definição."
             else -> "${module.module.name} · Renault DDT · " +
                 watches.entries.joinToString(" · ") { (signal, watch) -> "${signal.name} ${watch.read.requestHex}" } +

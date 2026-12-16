@@ -82,6 +82,7 @@ internal class Obd(private val link: ElmLink, private val protocol: ElmProtocol 
         val supported = mutableSetOf<Int>()
         for (base in listOf(0, 32, 64)) {
             val mask = payload(link.exchange("01" + hex(base)), listOf(0x41, base))
+            if (base != 0 && mask?.size != 4) break
             check(mask?.size == 4) { "Máscara OBD2 indisponível para PID ${hex(base)}" }
             for (offset in 0..31) {
                 if (mask[offset / 8] and (0x80 shr (offset % 8)) != 0) supported.add(base + offset + 1)

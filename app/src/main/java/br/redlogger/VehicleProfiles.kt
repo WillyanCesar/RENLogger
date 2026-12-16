@@ -73,12 +73,12 @@ internal fun VehiclesScreen(
     LazyColumn(Modifier.widthIn(max = 900.dp).fillMaxWidth(),
         contentPadding = PaddingValues(LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-        item { ScreenHeading("Veículos", "Escolha o perfil exibido no painel", back) }
+        item { ScreenHeading("Veículos", "Selecione o perfil das próximas sessões", back) }
         item {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
                 label = { Text("Buscar veículo") }, singleLine = true)
             Spacer(Modifier.height(LoggerSpace.small))
-            Button(onClick = { editingId = UUID.randomUUID().toString() }) {
+            Button(onClick = { editingId = UUID.randomUUID().toString() }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Add, null)
                 Spacer(Modifier.width(LoggerSpace.tight))
                 Text("Adicionar veículo")
@@ -113,22 +113,18 @@ internal fun VehiclesScreen(
     editingId?.let { id ->
         var name by rememberSaveable(id) { mutableStateOf(editing?.name.orEmpty()) }
         var description by rememberSaveable(id) { mutableStateOf(editing?.description.orEmpty()) }
-        AlertDialog(onDismissRequest = { editingId = null },
-            title = { Text(if (editing == null) "Adicionar veículo" else "Editar veículo") },
-            text = {
+        LoggerDialog(if (editing == null) "Adicionar veículo" else "Editar veículo",
+            "Perfil usado no painel e no histórico", "Veículos", { editingId = null }) {
                 Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                    OutlinedTextField(name, { if (it.length <= 60) name = it },
+                    OutlinedTextField(name, { if (it.length <= 60) name = it }, Modifier.fillMaxWidth(),
                         label = { Text("Nome do veículo") }, singleLine = true)
-                    OutlinedTextField(description, { if (it.length <= 90) description = it },
+                    OutlinedTextField(description, { if (it.length <= 90) description = it }, Modifier.fillMaxWidth(),
                         label = { Text("Ano, motor ou observações") }, singleLine = true)
+                    Button(enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
+                        save(VehicleProfile(id, name.trim(), description.trim()))
+                        editingId = null
+                    }) { Text("Salvar veículo") }
                 }
-            },
-            confirmButton = {
-                Button(enabled = name.isNotBlank(), onClick = {
-                    save(VehicleProfile(id, name.trim(), description.trim()))
-                    editingId = null
-                }) { Text("Salvar") }
-            },
-            dismissButton = { TextButton(onClick = { editingId = null }) { Text("Cancelar") } })
+        }
     }
 }

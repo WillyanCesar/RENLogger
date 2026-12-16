@@ -17,12 +17,12 @@ internal fun DdtDisplayTestDialog(ecu: RenaultModule, ready: Boolean, model: Log
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = { if (!busy) close() },
-        title = { Text("Teste da tela multimídia") },
-        text = {
+    LoggerDialog("Testes de atuadores", ecu.module.name, "Módulo", { if (!busy) close() },
+        if (ready) "Conectado" else "Offline") {
             Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                Text(ecu.module.name)
-                Text("Com o veículo parado, observe se a tela apresenta a cor selecionada. O app solicita o encerramento após dois segundos.")
+                Text("Teste da tela multimídia", style = MaterialTheme.typography.titleMedium)
+                LoggerNotice("Condições do teste", "Mantenha o veículo parado. A cor selecionada é exibida por dois segundos.")
+                Text("Padrão de teste", style = MaterialTheme.typography.titleSmall)
                 ecu.displayTests.forEach { test ->
                     FilterChip(selected == test, onClick = { selected = test; status = ""; error = "" },
                         enabled = !busy, label = { Text(test.label) })
@@ -30,12 +30,8 @@ internal fun DdtDisplayTestDialog(ecu: RenaultModule, ready: Boolean, model: Log
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (status.isNotBlank()) Text(status)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("Fechar") } },
-        confirmButton = {
-            TextButton(enabled = ready && !busy && selected != null, onClick = {
-                val test = selected ?: return@TextButton
+            Button(enabled = ready && !busy && selected != null, modifier = Modifier.fillMaxWidth(), onClick = {
+                val test = selected ?: return@Button
                 busy = true
                 status = ""
                 error = ""
@@ -53,5 +49,6 @@ internal fun DdtDisplayTestDialog(ecu: RenaultModule, ready: Boolean, model: Log
                     } finally { busy = false }
                 }
             }) { Text("Confirmar teste") }
-        })
+            }
+    }
 }

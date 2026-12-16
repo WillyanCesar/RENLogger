@@ -60,14 +60,16 @@ internal suspend fun scanEcu(
         return EcuScanResult(target, message, identity, matches)
     }
     val legacy = readIdentification(renaultR2Read)
-    legacy?.let(::parseRenaultR2)?.let { return finish(it) }
+    val legacyResult = legacy?.let(::parseRenaultR2)?.let(::finish)
+    if (legacyResult != null && (legacyResult.matches.isNotEmpty() || target.modules.isEmpty())) return legacyResult
     suspend fun uds(did: Int): List<Int>? {
         val request = identificationRead(did)
         return readIdentification(request)?.let { payload(it, request.prefix) }?.takeIf(List<Int>::isNotEmpty)
     }
     val diag = uds(0xA0)
     if (diag == null) {
-        return EcuScanResult(target, if (legacy != null || incompatibleReply) "Identificação inconclusiva" else "Sem resposta")
+        return legacyResult ?: EcuScanResult(target,
+            if (legacy != null || incompatibleReply) "Identificação inconclusiva" else "Sem resposta")
     }
     fun ascii(bytes: List<Int>?): String? {
         val trimmed = bytes?.dropLastWhile { it == 0 || it == 255 || it == 32 } ?: return null
@@ -78,8 +80,9 @@ internal suspend fun scanEcu(
     val software = ascii(uds(0x94))
     val version = ascii(uds(0x95))
     return if (diag.size == 1 && supplier != null && software != null && version != null) {
-        finish(RenaultIdentity(diag.single(), supplier, software, version))
-    } else EcuScanResult(target, "Respondeu • identificação UDS incompleta")
+        val result = finish(RenaultIdentity(diag.single(), supplier, software, version))
+        if (result.matches.isEmpty()) legacyResult ?: result else result
+    } else legacyResult ?: EcuScanResult(target, "Respondeu • identificação UDS incompleta")
 }
 
 internal fun JsonObject.ecuIdentities(): Set<RenaultIdentity> =

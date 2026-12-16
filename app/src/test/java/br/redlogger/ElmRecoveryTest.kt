@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ElmRecoveryTest {
+    @Test fun backsOffOnlyTheMissingReadingAndResetsOnSuccess() {
+        val backoff = ElmReadBackoff<String>()
+        backoff.received("222449", false, 1000)
+        assertFalse(backoff.isDue("222449", 1749))
+        assertTrue(backoff.isDue("22244A", 1001))
+        assertTrue(backoff.isDue("222449", 1750))
+        backoff.received("222449", true, 1750)
+        assertTrue(backoff.isDue("222449", 1751))
+    }
     @Test fun recoversTransportErrorsWithBoundedDelays() = runBlocking {
         val attempts = mutableListOf<Int>()
         val waits = mutableListOf<Long>()

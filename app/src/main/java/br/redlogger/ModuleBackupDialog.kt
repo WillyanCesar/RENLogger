@@ -22,7 +22,7 @@ private data class BackupDefinition(val reader: DdtReader, val digest: String)
 internal fun ModuleBackupDialog(entry: CatalogModule, archive: EcuArchive, model: LoggerModel,
     state: LoggerState, canCapture: Boolean) {
     var open by remember(entry.filename) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) { Text("Backups DDT") }
+    LoggerRow("Backup e histórico", "Capturas e operações do módulo", open = { open = true })
     if (!open) return
     ModuleBackupContent(entry, archive, model, state, canCapture) { open = false }
 }
@@ -139,17 +139,20 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
         }
     }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Column(Modifier.fillMaxSize().padding(LoggerSpace.medium),
+    val history = target?.let { address ->
+        remember(vehicle.id, entry.filename, address) {
+            readModuleHistory(context.getSharedPreferences("ren-module-fault-history", 0),
+                moduleHistoryKey(vehicle.id, entry.filename, address))
+        }
+    }.orEmpty()
+    LoggerDialog("Backup e histórico", entry.name, "Módulo", { if (!busy) close() }) {
+            Column(Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                Text(entry.name, style = MaterialTheme.typography.titleLarge)
-                Text("Backups de leitura DDT")
-                TextButton(onClick = close) { Text("Fechar") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val ready = definition != null && !busy
                 val live = ready && canCapture && target != null && identity != null && selected.size in 1..100
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    item { Text("Backup do módulo", style = MaterialTheme.typography.titleMedium) }
                     listOf("A" to base, "B" to next).forEach { (slot, backup) ->
                         item(key = slot) {
                             val first = slot == "A"
@@ -192,8 +195,9 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
                     if (base != null && next != null && review.isEmpty() && reviewError.isBlank()) {
                         item { Text("Nenhuma diferença encontrada.") }
                     }
+                    if (history.isNotEmpty()) item { Text("Histórico de operações", style = MaterialTheme.typography.titleMedium) }
+                    items(history) { event -> LoggerRow(event.substringBefore('\n'), event.substringAfter('\n', "")) }
                 }
             }
-        }
     }
 }

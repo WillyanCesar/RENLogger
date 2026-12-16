@@ -42,3 +42,20 @@ private val ecuCategories = buildMap {
 }
 
 internal fun ecuCategory(group: String): String = ecuCategories[group] ?: otherEcuCategory
+
+internal fun ecuCategoryLabel(key: String): String = when (key.substringBefore('_')) {
+    "01" -> "Motor, injeção e emissões"
+    "02" -> "EV / HEV, bateria e carregamento"
+    "03" -> "Transmissão, tração e seletor"
+    "04" -> "Freios, direção e chassi"
+    "05" -> "ADAS, câmeras e estacionamento"
+    "06" -> "Airbag e segurança passiva"
+    "07" -> "Iluminação e faróis"
+    "08" -> "Carroceria, portas e acesso"
+    "09" -> "Climatização e aquecimento"
+    "10" -> "Painel, HUD e comandos"
+    "11" -> "Multimídia e conectividade"
+    "12" -> "Redes CAN e gateways"
+    "99" -> "Outros"
+    else -> key
+}

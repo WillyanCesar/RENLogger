@@ -34,3 +34,19 @@ internal suspend fun <T> withElmRecovery(
 internal fun Throwable.rethrowElmConnectionFailure() {
     if (this is CancellationException || isElmConnectionFailure(this)) throw this
 }
+
+internal class ElmReadBackoff<K> {
+    private data class Miss(val count: Int, val retryAt: Long)
+    private val missed = mutableMapOf<K, Miss>()
+
+    fun isDue(key: K, now: Long): Boolean = now >= (missed[key]?.retryAt ?: now)
+
+    fun received(key: K, valid: Boolean, now: Long) {
+        if (valid) {
+            missed.remove(key)
+            return
+        }
+        val count = ((missed[key]?.count ?: 0) + 1).coerceAtMost(4)
+        missed[key] = Miss(count, now + (750L shl (count - 1)))
+    }
+}

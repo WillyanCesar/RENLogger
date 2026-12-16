@@ -20,8 +20,7 @@ import java.time.Instant
 internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archive: EcuArchive,
     model: LoggerModel, state: LoggerState) {
     var show by remember(entry.filename) { mutableStateOf(false) }
-    TechnicalText("CAN ${target.tx} → ${target.rx}")
-    Button(onClick = { show = true }) { Text("Parâmetros e falhas") }
+    LoggerRow("Parâmetros e falhas", "Selecionar sinais ou consultar DTCs", open = { show = true })
     if (!show) return
     var module by remember { mutableStateOf<RenaultModule?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -44,6 +43,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     val historyKey = moduleHistoryKey(vehicle.id, entry.filename, target)
     var history by remember(historyKey) { mutableStateOf(readModuleHistory(store, historyKey)) }
     var showHistory by remember { mutableStateOf(false) }
+    var page by remember { mutableIntStateOf(0) }
     fun saveHistory(text: String) {
         history = appendModuleHistory(store, historyKey, text)
     }
@@ -93,11 +93,10 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "Falha ao abrir definição" }
     }
-    Dialog(onDismissRequest = { if (!clearing) show = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Column(Modifier.fillMaxSize().padding(LoggerSpace.medium)) {
-                Text(entry.name, style = MaterialTheme.typography.titleLarge)
-                TextButton(enabled = !clearing, onClick = { show = false }) { Text("Voltar ao módulo") }
+    LoggerDialog(if (page == 0) "Parâmetros do módulo" else "Falhas do módulo",
+        "${entry.name} · CAN ${target.tx} → ${target.rx}", "Módulo", { if (!clearing) show = false }) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+                LoggerTabs(listOf("Parâmetros", "Falhas"), page) { if (!clearing) page = it }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val ecu = module
                 if (ecu == null) {
@@ -125,8 +124,9 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                 val listState = rememberLazyListState()
                 LaunchedEffect(query, group, faults, detail) { listState.scrollToItem(0) }
                 val request = ecu.faults
-                if (request == null) Text("Sem leitura de falhas compatível nesta definição.")
-                else OutlinedButton(enabled = !reading && !clearing && !state.recording, onClick = {
+                if (page == 1 && request == null) Text("Sem leitura de falhas compatível nesta definição.")
+                if (page == 1 && request != null) Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !reading && !clearing && !state.recording && state.status.startsWith("Monitorando"), onClick = {
                     reading = true
                     faults = null
                     detail = emptyList()
@@ -169,7 +169,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     }
                     DdtConfigurationDialog(ecu, canConfigure, model, backupIdentity, ::saveHistory) { showConfiguration = false }
                 }
-                if (ecu.canClearFaults) {
+                if (page == 1 && ecu.canClearFaults) {
                     OutlinedButton(enabled = canClear, onClick = { confirmClear = true }) { Text("Limpar DTCs do módulo") }
                     if (clearing) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (clearStatus.isNotBlank()) Text(clearStatus)
@@ -210,18 +210,21 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                             }
                         }) { Text("Confirmar limpeza") }
                     })
-                if (history.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                if (page == 1 && history.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     TextButton(onClick = { showHistory = !showHistory }) {
                         Text(if (showHistory) "Fechar histórico" else "Histórico do veículo")
                     }
                     TextButton(onClick = { export.launch("falhas-renault.txt") }) { Text("Exportar relatório") }
                 }
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Parâmetro, requisição ou código") })
-                Text(if (state.recording) "Encerre a gravação para alterar a seleção."
-                    else "${visible.size} parâmetros · marque para acompanhar em Diagnóstico e gravar em Logs")
-                LazyColumn(Modifier.weight(1f), state = listState) {
-                    item {
+                if (page == 0) {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Buscar parâmetro ou requisição") })
+                    Text(if (state.recording) "Encerre a gravação para alterar a seleção."
+                        else "${visible.size} parâmetros · selecione os sinais para acompanhar",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+                    if (page == 0) item {
                         var menu by remember { mutableStateOf(false) }
                         Box {
                             OutlinedButton(onClick = { menu = true }) { Text(group?.label ?: "Todos os grupos") }
@@ -253,11 +256,12 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                             if (torqueStatus.isNotBlank()) Text(torqueStatus)
                         }
                     }
-                    items(detail) { Text(it, Modifier.padding(vertical = LoggerSpace.small)) }
-                    if (faults?.isEmpty() == true) item { Text("Nenhuma falha retornada pelo módulo.") }
-                    items(faults.orEmpty()) { fault ->
+                    if (page == 1) items(detail) { LoggerRow(it) }
+                    if (page == 1 && faults?.isEmpty() == true) item { Text("Nenhuma falha retornada pelo módulo.") }
+                    if (page == 1) items(faults.orEmpty()) { fault ->
                         var showDetails by remember(fault.code) { mutableStateOf(false) }
-                        Column(Modifier.padding(vertical = LoggerSpace.small)) {
+                        LoggerCard(Modifier.fillMaxWidth()) {
+                          Column(Modifier.padding(LoggerSpace.medium)) {
                             Text(fault.label)
                             if (fault.code.length == 6 && ecu.faultDetails.isNotEmpty()) Box {
                                 OutlinedButton(enabled = !reading && !clearing && !state.recording,
@@ -289,25 +293,28 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                                     }
                                 }
                             }
+                          }
                         }
                     }
-                    if (showHistory) items(history) { Text(it, Modifier.padding(vertical = LoggerSpace.small)) }
-                    items(visible, key = { it.id }) { watch ->
+                    if (page == 1 && showHistory) items(history) { LoggerRow(it) }
+                    if (page == 0) items(visible, key = { it.id }) { watch ->
                         val value = state.live[watch.id]
-                        ListItem(headlineContent = { Text(watch.field) },
+                        LoggerCard(Modifier.fillMaxWidth()) {
+                        ListItem(headlineContent = { Text(explainDdtItem(watch.field, DdtItemRole.Parameter).translation ?: watch.field) },
                             supportingContent = {
                                 Column {
-                                    Text("${watch.read.requestHex} · ${watch.read.name}")
-                                    watch.oxygenMeasurement()?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                                    if (watch.id in selected) TechnicalText(value?.value?.let { "$it ${value.unit}" }
+                                    val measurement = watch.oxygenMeasurement()
+                                    Text(measurement ?: watch.parameterGroup().label, style = MaterialTheme.typography.labelMedium)
+                                    if (watch.id in selected) Text(value?.value?.let { formatMeasurement(it, value.unit,
+                                        measurement == "Tensão da sonda") }
                                         ?: value?.quality ?: "Aguardando leitura")
                                 }
                             },
-                            leadingContent = { Checkbox(watch.id in selected, { model.toggleWatch(watch) }, enabled = !state.recording) })
-                        HorizontalDivider()
+                            trailingContent = { Switch(watch.id in selected, { model.toggleWatch(watch) }, enabled = !state.recording) },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer))
+                        }
                     }
                 }
             }
-        }
     }
 }

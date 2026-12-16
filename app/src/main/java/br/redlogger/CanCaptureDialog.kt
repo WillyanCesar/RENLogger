@@ -70,13 +70,14 @@ internal fun CanCaptureDialog(live: CanCapture?, sessionActive: Boolean, stop: (
             .filter { it.elapsedMs <= until && (filter.isBlank() || it.id.equals(filter.trim(), true)) }
             .take(100).toList()
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Column(Modifier.fillMaxSize().padding(LoggerSpace.medium),
+    LoggerDialog("Captura CAN", capture?.protocol?.label ?: "Monitor passivo", "Scanner", close) {
+            Column(Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                Text("Captura CAN", style = MaterialTheme.typography.titleLarge)
+                if (capture != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    DashboardMetric("Quadros", capture.frames.size.toDouble(), "", Modifier.weight(1f))
+                    DashboardMetric("Duração", end / 1000.0, "s", Modifier.weight(1f))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                    TextButton(onClick = close) { Text("Fechar") }
                     if (sessionActive) TextButton(onClick = stop) { Text("Parar captura") }
                     TextButton(enabled = !busy, onClick = { open.launch(arrayOf("text/*", "application/octet-stream")) }) {
                         Text("Abrir CSV")
@@ -89,10 +90,10 @@ internal fun CanCaptureDialog(live: CanCapture?, sessionActive: Boolean, stop: (
                 if (imported != null && live != null) TextButton(onClick = { imported = null }) { Text("Ver última captura") }
                 if (message.isNotBlank()) Text(message)
                 if (capture != null) {
-                    Text("${capture.protocol.label} · ${capture.frames.size} quadros")
                     Text(capture.status)
                     if (capture.droppedLines > 0) Text("${capture.droppedLines} linhas não interpretadas")
-                    OutlinedTextField(filter, { filter = it.take(8) }, singleLine = true, label = { Text("Filtrar por ID CAN") })
+                    OutlinedTextField(filter, { filter = it.take(8) }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Filtrar por ID CAN") })
                     if (!watching && end > 0) {
                         Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                             TextButton(onClick = {
@@ -106,11 +107,11 @@ internal fun CanCaptureDialog(live: CanCapture?, sessionActive: Boolean, stop: (
                             position = it.toLong()
                         }, valueRange = 0f..end.toFloat())
                     }
-                    LazyColumn(Modifier.weight(1f)) {
-                        items(visible) { frame -> TechnicalText("${frame.elapsedMs} ms · ${frame.id} · ${frame.data.chunked(2).joinToString(" ")}") }
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
+                        items(visible) { frame -> LoggerRow("ID ${frame.id}",
+                            "${frame.elapsedMs} ms · ${frame.data.chunked(2).joinToString(" ")}") }
                     }
                 } else Text("Inicie uma captura no scanner ou abra um CSV salvo.")
             }
-        }
     }
 }

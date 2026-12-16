@@ -5,6 +5,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
 internal enum class ThemeMode(val label: String) { Dark("Escuro"), Light("Claro"), System("Android") }
@@ -44,7 +46,14 @@ internal fun LoggerTheme(mode: ThemeMode, content: @Composable () -> Unit) {
         ThemeMode.Light -> false
         ThemeMode.System -> isSystemInDarkTheme()
     }
-    MaterialTheme(colorScheme = if (isDark) dark else light, content = content)
+    val defaults = Typography()
+    MaterialTheme(colorScheme = if (isDark) dark else light,
+        shapes = Shapes(small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp),
+            large = RoundedCornerShape(18.dp), extraLarge = RoundedCornerShape(24.dp)),
+        typography = defaults.copy(headlineLarge = defaults.headlineLarge.copy(fontWeight = FontWeight.Bold),
+            headlineSmall = defaults.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            titleMedium = defaults.titleMedium.copy(fontWeight = FontWeight.SemiBold)),
+        content = content)
 }
 
 @Composable

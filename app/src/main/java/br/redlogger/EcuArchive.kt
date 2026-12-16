@@ -241,7 +241,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
     fun scan(category: String?) {
         if (scanning || busy || !canScan || modules.isEmpty()) return
         val scopeModules = catalog.filter { category == null || it.category == category }
-        scanLabel = category ?: "Todos os módulos"
+        scanLabel = category?.let(::ecuCategoryLabel) ?: "Todos os módulos"
         scanProgress = 0
         scanStatus = "Preparando endereços do catálogo…"
         scanCount = 0
@@ -282,33 +282,25 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)
     ) {
         item {
-            Text("Módulos eletrônicos", style = MaterialTheme.typography.headlineSmall)
-            Text("Catálogo • ${catalog.size} entradas", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
-                enabled = !busy && !scanning && !state.recording) {
-                Text(if (archiveFile.isFile) "Substituir ECU.zip" else "Importar ECU.zip")
-            }
-            OutlinedButton(onClick = { showPrivate = true }, enabled = !busy && !scanning && !state.recording) {
-                Text("Baixar base ECU")
-            }
+            ScreenHeading("Módulos eletrônicos", "Base Renault DDT · ${catalog.size} entradas")
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         item {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                label = { Text("Nome, endereço ou protocolo") },
+                label = { Text("Buscar módulo, sigla ou protocolo") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }, singleLine = true)
+            LoggerTabs(listOf("Categorias", "Favoritos"), if (favoritesOnly) 1 else 0) { favoritesOnly = it == 1 }
             Box {
-                TextButton(onClick = { groupMenu = true }) { Text(group ?: "Todas as categorias") }
+                TextButton(onClick = { groupMenu = true }) { Text(group?.let(::ecuCategoryLabel) ?: "Todas as categorias") }
                 DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
                     (listOf(null) + groups).forEach { category ->
-                        DropdownMenuItem(text = { Text(category ?: "Todas as categorias") },
+                        DropdownMenuItem(text = { Text(category?.let(::ecuCategoryLabel) ?: "Todas as categorias") },
                             onClick = { group = category; groupMenu = false })
                     }
                 }
             }
             if (candidates != null) TextButton(onClick = { candidates = null }) { Text("Limpar candidatos da varredura") }
-            FilterChip(favoritesOnly, { favoritesOnly = !favoritesOnly }, label = { Text("Favoritos") })
             if (visible.isEmpty()) Text(if (favoritesOnly && favorites.isEmpty())
                 "Marque um módulo com a estrela para encontrá-lo aqui."
             else "Nenhum módulo corresponde aos filtros.")
@@ -323,8 +315,9 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                         else LinearProgressIndicator(progress = { scanProgress.toFloat() / scanCount }, modifier = Modifier.fillMaxWidth())
                         OutlinedButton(onClick = { scanTask?.cancel() }) { Text("Cancelar varredura") }
                     } else {
-                        Button(enabled = canScan && !busy && modules.isNotEmpty(), onClick = { scan(null) }) {
-                            Text("Varrer todos os módulos")
+                        Button(enabled = canScan && !busy && modules.isNotEmpty(), onClick = { scan(null) },
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text("Varrer módulos")
                         }
                         OutlinedButton(enabled = canScan && !busy && modules.isNotEmpty() && group != null,
                             onClick = { group?.let(::scan) }) { Text("Varrer categoria selecionada") }
@@ -351,7 +344,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                         expanded = if (category in expanded) expanded - category else expanded + category
                     }, modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
                         ListItem(
-                            headlineContent = { Text(category, style = MaterialTheme.typography.titleMedium) },
+                            headlineContent = { Text(ecuCategoryLabel(category), style = MaterialTheme.typography.titleMedium) },
                             supportingContent = { Text("${entries.count { it.available }} disponíveis de ${entries.size}") },
                             trailingContent = { Text(if (open) "▾" else "›", color = MaterialTheme.colorScheme.primary) },
                             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
@@ -411,56 +404,61 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
             }
         }
             }
+        item {
+            Text("Base de dados ECU", style = MaterialTheme.typography.titleMedium)
+            Button(onClick = { showPrivate = true }, enabled = !busy && !scanning && !state.recording,
+                modifier = Modifier.fillMaxWidth()) { Text("Baixar base ECU") }
+            OutlinedButton(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream")) },
+                enabled = !busy && !scanning && !state.recording, modifier = Modifier.fillMaxWidth()) {
+                Text(if (archiveFile.isFile) "Substituir arquivo ZIP" else "Importar arquivo ZIP")
+            }
+        }
     }
 
     if (showResults) {
-        AlertDialog(
-            onDismissRequest = { showResults = false },
-            title = { Text("Resultados da varredura") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 440.dp)) {
+        LoggerDialog("Resultados da varredura", state.protocol.label, "ECUs", { showResults = false },
+            if (canScan) "Conectado" else "Offline") {
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                            DashboardMetric("Identificados", scanResults.count { it.matches.isNotEmpty() }.toDouble(),
+                                "ECUs", Modifier.weight(1f))
+                            DashboardMetric("Sem identificação", scanResults.count { it.identity == null }.toDouble(),
+                                "endereços", Modifier.weight(1f))
+                        }
+                    }
                     items(scanResults, key = { "${it.target.target.tx}/${it.target.target.rx}" }) { result ->
                         val address = result.target.target
-                        ListItem(
-                            headlineContent = { Text(result.target.modules.map { it.category }.distinct().joinToString(" · ")) },
-                            supportingContent = {
-                                Column {
-                                    TechnicalText("${address.tx} → ${address.rx}")
-                                    Text(result.message)
-                                    result.identity?.let {
-                                        TechnicalText("Diag ${it.diagnosticVersion} · ${it.supplier} · SW ${it.software} · ${it.version}")
-                                    }
-                                    if (result.matches.isNotEmpty()) TextButton(onClick = {
+                        val open: (() -> Unit)? = if (result.matches.isEmpty()) null else {
+                                    {
                                         if (result.matches.size == 1) selected = result.matches.single()
                                         group = null
                                         favoritesOnly = false
                                         query = ""
                                         candidates = result.matches.map { it.filename }.toSet()
                                         showResults = false
-                                    }) { Text(if (result.matches.size == 1) "Abrir módulo" else "Escolher definição") }
-                                }
-                            }
-                        )
-                        HorizontalDivider()
+                                    }
+                        }
+                        val title = result.matches.singleOrNull()?.name
+                            ?: result.target.modules.map { it.group }.distinct().joinToString(" · ")
+                        val info = result.identity?.let { "Diag ${it.diagnosticVersion} · ${it.supplier} · SW ${it.software} · ${it.version}" }
+                        LoggerRow(title, listOfNotNull("CAN ${address.tx} → ${address.rx}", result.message, info)
+                            .joinToString(" · "), open = open)
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showResults = false }) { Text("Fechar") } }
-        )
+        }
     }
 
     selected?.let { entry ->
         val target = scanResults.singleOrNull { result -> result.matches.any { it.filename == entry.filename } }?.target?.target
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text(entry.name) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(if (entry.filename in matchedFiles) "Identificação correspondente à varredura" else "Selecionado manualmente • presença ainda não verificada")
-                    if (target != null) {
-                        ModuleDiagnostics(entry, target, archive, model, state)
-                    }
-                    if (entry.hasDefinition) ModuleBackupDialog(entry, archive, model, state, canScan)
+        LoggerDialog(entry.name, target?.let { "${entry.group} · CAN ${it.tx} → ${it.rx}" } ?: entry.group,
+            "ECUs", { selected = null }, if (target != null && canScan) "Conectado" else "Offline") {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    val matched = entry.filename in matchedFiles
+                    LoggerNotice(if (matched) "ECU confirmada" else "Consulta do catálogo",
+                        if (matched) "Identificação correspondente à varredura."
+                        else "Abra o resultado da varredura para consultar o módulo no veículo.")
+                    Text("Diagnóstico do módulo", style = MaterialTheme.typography.titleMedium)
                     if (entry.hasLayout) for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
                         key(section) {
                             DdtLayoutExplorer(
@@ -503,7 +501,8 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                                     val single = changes.singleOrNull()
                                     if (single != null) {
                                         DdtConfigurationDialog(ecu, ready, model, identity, audit,
-                                            initialField = single.field, initialInput = single.input, close = close)
+                                            initialField = single.field, initialInput = single.input,
+                                            contextual = true, close = close)
                                     } else {
                                         DdtConfigurationBatchDialog(ecu, changes, ready, model, audit, close)
                                     }
@@ -511,9 +510,11 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                             )
                         }
                     }
+                    if (target != null) {
+                        ModuleDiagnostics(entry, target, archive, model, state)
+                    }
+                    if (entry.hasDefinition) ModuleBackupDialog(entry, archive, model, state, canScan)
                 }
-            },
-            confirmButton = { TextButton(onClick = { selected = null }) { Text("Fechar") } }
-        )
+        }
     }
 }

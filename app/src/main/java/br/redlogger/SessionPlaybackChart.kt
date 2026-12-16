@@ -12,8 +12,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 
-private fun PlaybackRow.chartValue(): Double? =
-    value.value.toDoubleOrNull()?.takeIf { value.valid && it.isFinite() }
+private fun PlaybackRow.chartValue(): Double? {
+    val number = value.value.toDoubleOrNull()?.takeIf { value.valid && it.isFinite() } ?: return null
+    return if (oxygenVoltage()) oxygenMillivolts(number, value.unit) else number
+}
 
 @Composable
 internal fun SessionPlaybackChart(window: PlaybackWindow?, position: Long, duration: Long, seek: (Long) -> Unit) {
@@ -22,11 +24,12 @@ internal fun SessionPlaybackChart(window: PlaybackWindow?, position: Long, durat
     val onSeek by rememberUpdatedState(seek)
     val choices = remember(window) {
         window?.rows.orEmpty().filter { it.chartValue() != null }.distinctBy { it.key }
-            .sortedBy { it.value.label }
+            .sortedWith(compareBy<PlaybackRow> { !it.oxygenVoltage() }.thenBy { it.value.label })
     }
     val active = if (selected == null) choices.firstOrNull() else choices.firstOrNull { it.key == selected }
     val format = remember { NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3 } }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    LoggerCard(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box {
             OutlinedButton(onClick = { menu = true }, enabled = choices.isNotEmpty()) {
                 Text(active?.let { "${it.value.label} · ${it.key.first}" } ?: "Selecionar sinal",
@@ -56,7 +59,8 @@ internal fun SessionPlaybackChart(window: PlaybackWindow?, position: Long, durat
         val cursor = MaterialTheme.colorScheme.tertiary
         val marker = MaterialTheme.colorScheme.secondary
         val markers = remember(window) { window.rows.filter { it.event.isNotBlank() } }
-        Text("${format.format(lowest)} a ${format.format(highest)} ${active.value.unit}".trimEnd(),
+        val unit = if (active.oxygenVoltage()) "mV" else active.value.unit
+        Text("${format.format(lowest)} a ${format.format(highest)} $unit".trimEnd(),
             style = MaterialTheme.typography.labelMedium)
         Canvas(Modifier.fillMaxWidth().height(120.dp).pointerInput(window.start, span) {
             detectTapGestures { touch ->
@@ -88,5 +92,6 @@ internal fun SessionPlaybackChart(window: PlaybackWindow?, position: Long, durat
         }
         Text("${window.start / 1000}s até ${minOf(window.start + playbackWindowMs, duration) / 1000}s · toque no gráfico para navegar",
             style = MaterialTheme.typography.labelMedium)
+    }
     }
 }

@@ -52,56 +52,43 @@ internal fun Dashboard(
     val monitoring = state.running && state.status.startsWith("Monitorando")
     val channel = when {
         simulated -> "Simulação"
-        monitoring -> "Bluetooth conectado"
+        monitoring -> state.source.ifBlank { "Conectado" }
         state.running -> "Conectando"
         else -> "Desconectado"
     }
+    val latest = state.samples.associateBy { it.signal.pid }
+    val battery = if (monitoring && !simulated) state.watches.firstNotNullOfOrNull { watch ->
+        val reading = state.live[watch.id] ?: return@firstNotNullOfOrNull null
+        val name = diagnosticText(watch.field)
+        if (Regex("battery voltage|voltage battery|tension.*batterie|tensao.*bateria").containsMatchIn(name)) {
+            reading.oxygenVolts()
+        } else null
+    } else null
     LazyColumn(
         Modifier.widthIn(max = 900.dp).fillMaxWidth(),
         contentPadding = PaddingValues(LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)
     ) {
         item {
-            ScreenHeading("Painel", "Diagnóstico Renault")
+            ScreenHeading("Visão do veículo", listOf(vehicle.name, vehicle.description)
+                .filter(String::isNotBlank).joinToString(" · "))
         }
         item {
-            OutlinedCard(onClick = vehicles, modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
-                Row(Modifier.padding(LoggerSpace.medium), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-                    DashboardIcon(Icons.Default.Home)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Veículo selecionado", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary)
-                        Text(vehicle.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text(vehicle.description.ifBlank { "Perfil de diagnóstico" },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-                }
-            }
+            LoggerRow("Scanner OBD-II", channel, open = bluetooth)
         }
         item {
-            OutlinedCard(onClick = bluetooth, modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
-                Row(Modifier.padding(LoggerSpace.medium), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-                    DashboardIcon(Icons.Default.Settings)
-                    Column(Modifier.weight(1f)) {
-                        Text("Scanner OBD-II", style = MaterialTheme.typography.titleMedium)
-                        Text(channel, color = if (monitoring && !simulated) MaterialTheme.colorScheme.tertiary
-                            else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-                }
-            }
-        }
-        item {
-            Text("Dados do veículo", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(LoggerSpace.small))
-            val latest = state.samples.associateBy { it.signal.pid }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                DashboardMetric("Rotação", latest[0x0C]?.value.takeIf { monitoring }, "rpm", Modifier.weight(1f))
+                DashboardMetric("Bateria", battery, "V", Modifier.weight(1f), digits = 1)
+                DashboardMetric("Motor", latest[0x0C]?.value.takeIf { monitoring }, "rpm", Modifier.weight(1f))
+            }
+        }
+        item {
+            Text("Dados em tempo real", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(LoggerSpace.small))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                 DashboardMetric("Velocidade", latest[0x0D]?.value.takeIf { monitoring }, "km/h", Modifier.weight(1f))
-                DashboardMetric("Temperatura", latest[0x05]?.value.takeIf { monitoring }, "°C", Modifier.weight(1f))
+                DashboardMetric("Motor", latest[0x05]?.value.takeIf { monitoring }, "°C", Modifier.weight(1f))
+                DashboardMetric("Ignição", null, "", Modifier.weight(1f))
             }
         }
         if (monitoring && state.watches.isNotEmpty()) item {
@@ -116,20 +103,21 @@ internal fun Dashboard(
                         Text(watch.field)
                         Text(listOfNotNull(watch.oxygenMeasurement(), watch.read.requestHex).joinToString(" · "),
                             style = MaterialTheme.typography.labelMedium)
-                        TechnicalText(reading?.value?.let { "$it ${reading.unit}".trimEnd() }
+                        TechnicalText(reading?.value?.let { formatMeasurement(it, reading.unit,
+                            watch.oxygenMeasurement() == "Tensão da sonda") }
                             ?: reading?.quality ?: "Aguardando leitura")
                     }
                 }
             }
         }
         item {
-            Text("Acesso rápido", style = MaterialTheme.typography.titleLarge)
+            Text("Acesso rápido", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(LoggerSpace.small))
             Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                DashboardLink("Módulos eletrônicos", "Catálogo e identificação CAN", Icons.AutoMirrored.Filled.List, modules)
-                DashboardLink("Diagnóstico", "Sondas, parâmetros e códigos de falha", Icons.Default.Build, diagnostics)
-                DashboardLink("Gravações", if (state.recording) "Gravação em andamento" else "Registrar e consultar sessões",
-                    Icons.Default.DateRange, logs)
+                LoggerRow("Módulos eletrônicos", "Catálogo e identificação CAN", open = modules)
+                LoggerRow("Diagnóstico", "Sondas, parâmetros e códigos de falha", open = diagnostics)
+                LoggerRow("Sessões", if (state.recording) "Gravação em andamento" else "Registrar e consultar sessões", open = logs)
+                LoggerRow("Veículos", "Selecionar ou editar perfil", open = vehicles)
             }
         }
     }
@@ -162,6 +150,7 @@ internal fun ScannerScreen(
     var monitorMode by rememberSaveable { mutableStateOf(false) }
     var monitorFilter by rememberSaveable { mutableStateOf("") }
     var showCapture by rememberSaveable { mutableStateOf(false) }
+    var transport by rememberSaveable { mutableStateOf(0) }
     val canId = monitorFilter.trim().uppercase(Locale.ROOT)
     val canStart = !monitorMode || (protocol.canIdLength > 0 &&
         (canId.isEmpty() || validCanMonitorId(canId, protocol.canIdLength)))
@@ -181,7 +170,11 @@ internal fun ScannerScreen(
     LazyColumn(Modifier.widthIn(max = 900.dp).fillMaxWidth(),
         contentPadding = PaddingValues(LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
-        item { ScreenHeading("Conexão do scanner", "Bluetooth Classic ou Wi-Fi/TCP", back) }
+        item {
+            ScreenHeading("Scanner", "Conexão e protocolo do adaptador", back)
+            Spacer(Modifier.height(LoggerSpace.medium))
+            LoggerTabs(listOf("Bluetooth", "Wi-Fi"), transport) { transport = it }
+        }
         item {
             FilterChip(selected = monitorMode, onClick = { monitorMode = !monitorMode },
                 enabled = !state.running, label = { Text("Monitor CAN passivo") })
@@ -207,7 +200,7 @@ internal fun ScannerScreen(
                 }
             }
         }
-        item {
+        if (transport == 1) item {
             Text("Adaptador Wi-Fi", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(host, { host = it }, enabled = !state.running, singleLine = true, label = { Text("IP ou nome do adaptador") })
             OutlinedTextField(port, { port = it }, enabled = !state.running, singleLine = true, label = { Text("Porta TCP") })
@@ -264,7 +257,7 @@ internal fun ScannerScreen(
                 }
             }
         }
-        item {
+        if (transport == 0) item {
             Text("Dispositivos pareados", style = MaterialTheme.typography.titleLarge)
             if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!state.running) {
@@ -277,7 +270,7 @@ internal fun ScannerScreen(
                 }
             }
         }
-        items(paired, key = { it.id }) { scanner ->
+        if (transport == 0) items(paired, key = { it.id }) { scanner ->
             OutlinedCard(modifier = Modifier.fillMaxWidth(), colors = dashboardCardColors()) {
                 Row(Modifier.padding(LoggerSpace.medium), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
@@ -317,24 +310,26 @@ private fun ConnectionLine(label: String, status: String, positive: Boolean) {
 
 @Composable
 internal fun ScreenHeading(title: String, subtitle: String, back: (() -> Unit)? = null) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
-        if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") }
-        Column {
-            Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column {
+        if (back != null) TextButton(onClick = back, contentPadding = PaddingValues(end = 8.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Voltar")
         }
+        Text(title, style = MaterialTheme.typography.headlineLarge)
+        if (subtitle.isNotBlank()) Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun DashboardMetric(label: String, value: Double?, unit: String, modifier: Modifier) {
+internal fun DashboardMetric(label: String, value: Double?, unit: String, modifier: Modifier, digits: Int = 0) {
     OutlinedCard(modifier = modifier, colors = dashboardCardColors()) {
         Column(Modifier.padding(horizontal = LoggerSpace.small, vertical = LoggerSpace.medium),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value?.takeIf(Double::isFinite)?.let { String.format(Locale.getDefault(), "%.0f", it) } ?: "—",
-                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
-            Text(unit, style = MaterialTheme.typography.labelSmall)
+            Text(value?.takeIf(Double::isFinite)?.let { String.format(Locale.getDefault(), "%.${digits}f", it) } ?: "—",
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (unit.isNotBlank()) Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
     }
 }

@@ -31,8 +31,8 @@ internal class ClassicLink(device: BluetoothDevice) : ElmMonitorLink {
                 val byte = input.read()
                 if (byte < 0) throw EOFException("Bluetooth desconectado")
                 if (byte == '>'.code) {
-                    // Some adapters send an idle prompt when the socket opens.
-                    if (isBlank()) {
+                    // A bare prompt during reset may be left over from opening the socket.
+                    if (isBlank() && command == "ATZ") {
                         clear()
                         continue
                     }

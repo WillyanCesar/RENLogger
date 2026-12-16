@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -172,10 +171,12 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 topBar = { GlobalStatus(state) },
                 bottomBar = {
-                    if (!wide) NavigationBar {
+                    if (!wide) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         Destination.entries.filter { it.inNav }.forEach { page ->
                             NavigationBarItem((destination == page || (!destination.inNav && page == Destination.Home)), { destination = page },
-                                icon = { Icon(page.icon, null) }, label = { Text(page.label) })
+                                icon = { Icon(page.icon, null, Modifier.size(21.dp)) }, label = { Text(page.label) },
+                                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.primary, selectedTextColor = MaterialTheme.colorScheme.primary))
                         }
                     }
                 }
@@ -221,9 +222,11 @@ class MainActivity : ComponentActivity() {
                                     simulate = { model.start(null); destination = Destination.Diagnostics },
                                     back = { destination = Destination.Home })
                                 Destination.Ecus -> Ecus(state)
-                                Destination.Diagnostics -> Diagnostics(state)
+                                Destination.Diagnostics -> Diagnostics(state, selectedVehicle)
                                 Destination.Logs -> Logs(state, selectedVehicle)
-                                Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode)
+                                Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode,
+                                    vehicles = { destination = Destination.Vehicles },
+                                    scanner = { destination = Destination.Bluetooth })
                             }
                         }
                     }
@@ -241,31 +244,49 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Diagnostics(state: LoggerState) {
+    private fun Diagnostics(state: LoggerState, vehicle: VehicleProfile) {
         val latest = state.samples.associateBy { it.signal }
         val monitoring = state.status.startsWith("Monitorando")
-        Page("Diagnóstico", "Renault e OBD-II") {
-            item {
-                Panel("Parâmetros Renault") {
-                    if (state.watches.isEmpty()) Text("Em ECUs, faça a varredura e selecione parâmetros nos módulos encontrados.")
-                    else Text(if (state.recording) "Gravando junto com OBD-II" else "Use Logs para gravar os parâmetros selecionados.")
-                    state.watches.forEach { watch ->
-                        val value = state.live[watch.id]
-                        Text(watch.source, style = MaterialTheme.typography.labelMedium)
-                        Text(watch.field)
-                        Text(watch.read.requestHex, style = MaterialTheme.typography.labelMedium)
-                        TechnicalText(value?.value?.let { "$it ${value.unit}" } ?: value?.quality ?: "Aguardando leitura")
-                        if (!state.recording) TextButton(onClick = { model.toggleWatch(watch) }) { Text("Remover") }
+        var tab by rememberSaveable { mutableIntStateOf(0) }
+        Page("Diagnóstico", vehicle.name) {
+            item { LoggerTabs(listOf("Ao vivo", "Falhas"), tab) { tab = it } }
+            if (tab == 0) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                        DashboardMetric("Rotação", latest.entries.firstOrNull { it.key.pid == 0x0C }?.value?.value,
+                            "rpm", Modifier.weight(1f))
+                        DashboardMetric("Motor", latest.entries.firstOrNull { it.key.pid == 0x05 }?.value?.value,
+                            "°C", Modifier.weight(1f))
                     }
                 }
-            }
-            if (!monitoring && state.samples.isEmpty()) item { Text("Conecte um scanner ou inicie a simulação em Início.") }
-            if (monitoring || latest.isNotEmpty()) {
                 item {
-                    Panel("Sondas de oxigênio") {
-                        if (state.oxygenStatus.isNotBlank()) Text(state.oxygenStatus)
-                        state.oxygenHz?.let { TechnicalText("%.1f Hz".format(it)) }
+                    Panel("Tensão das sondas") {
                         OxygenChart(state.samples)
+                        if (state.oxygenStatus.isNotBlank()) Text(state.oxygenStatus, style = MaterialTheme.typography.bodySmall)
+                        state.oxygenHz?.let { Text("%.1f Hz".format(it), style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+                items(signals.filter { it.isOxygenVoltage() }, key = { it.pid }) { signal ->
+                    val reading = latest[signal]
+                    val title = if (signal.pid == 0x14) "Sonda pré-catalisador" else "Sonda pós-catalisador"
+                    val source = if (state.source == "Simulação") "Simulação" else "Injeção · Renault DDT"
+                    LoggerRow(title, source, reading?.value?.let { displayValue(it, signal) } ?: "Indisponível")
+                }
+                item {
+                    Text("Parâmetros Renault", style = MaterialTheme.typography.titleMedium)
+                    if (state.watches.isEmpty()) Text("Em ECUs, selecione os parâmetros que deseja acompanhar.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(state.watches, key = { it.id }) { watch ->
+                    val reading = state.live[watch.id]
+                    val label = explainDdtItem(watch.field, DdtItemRole.Parameter).translation ?: watch.field
+                    LoggerCard(Modifier.fillMaxWidth()) {
+                        ListItem(headlineContent = { Text(label) }, supportingContent = {
+                            Text(reading?.value?.let { formatMeasurement(it, reading.unit,
+                                watch.oxygenMeasurement() == "Tensão da sonda") } ?: reading?.quality ?: "Aguardando leitura")
+                        }, trailingContent = if (state.recording) null else {{
+                            TextButton(onClick = { model.toggleWatch(watch) }) { Text("Remover") }
+                        }}, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer))
                     }
                 }
                 item {
@@ -285,6 +306,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            } else {
                 item {
                     Panel("Falhas e quadro congelado") {
                         OutlinedButton(onClick = model::requestVehicleVin, enabled = monitoring &&
@@ -315,16 +337,20 @@ class MainActivity : ComponentActivity() {
     private fun Logs(state: LoggerState, vehicle: VehicleProfile) {
         var legacy by rememberSaveable { mutableStateOf(false) }
         var playback by remember { mutableStateOf<Pair<SavedSession, Long>?>(null) }
-        playback?.let { (session, duration) ->
-            SessionPlayer(duration, { model.playback(session, it) }, { playback = null })
-        }
+        var detailId by rememberSaveable { mutableStateOf<String?>(null) }
         val sessions = state.sessions.filter { it.vehicleId == if (legacy) null else vehicle.id }
         var baseline by remember(vehicle.id) { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
-        Page("Logs", "Gravação, histórico e exportação") {
+        Page("Logs", "Gravações de ${vehicle.name}") {
+            item {
+                LoggerTabs(listOf("Este veículo", "Sem veículo"), if (legacy) 1 else 0) {
+                    legacy = it == 1
+                    baseline = null
+                }
+            }
             item {
                 Panel("Gravação") {
                     if (state.recording) {
-                        Button(onClick = model::finishRecording) { Text("Encerrar gravação") }
+                        Button(onClick = model::finishRecording, modifier = Modifier.fillMaxWidth()) { Text("Encerrar gravação") }
                         Text(state.phase.ifBlank { "Marque a fase atual do ensaio" })
                         for (phase in listOf("Partida a frio", "Aquecimento", "Marcha lenta",
                             "Rotação estabilizada", "Condução", "Desaceleração")) {
@@ -334,7 +360,8 @@ class MainActivity : ComponentActivity() {
                         if (state.watches.isNotEmpty()) {
                             Text("${state.watches.size} parâmetros DDT em ${state.watches.map { it.ecu.target }.distinct().size} módulos junto com OBD-II")
                         }
-                        Button(onClick = { model.startRecording(vehicle) }, enabled = state.status.startsWith("Monitorando")) {
+                        Button(onClick = { model.startRecording(vehicle) }, modifier = Modifier.fillMaxWidth(),
+                            enabled = state.status.startsWith("Monitorando")) {
                             Text("Gravar sessão")
                         }
                         if (!state.running) Text("Inicie uma aquisição para gravar.")
@@ -342,79 +369,101 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item {
-                Text(if (legacy) "Sem veículo associado" else vehicle.name)
-                TextButton(onClick = { legacy = !legacy; baseline = null }) {
-                    Text(if (legacy) "Ver histórico do veículo" else "Ver gravações sem veículo")
-                }
+                Text("Sessões recentes", style = MaterialTheme.typography.titleMedium)
             }
             if (sessions.isEmpty()) item { Text("Nenhuma sessão gravada.") }
             items(sessions, key = { it.id }) { session ->
-                Panel(sessionDate.format(session.updatedAt)) {
-                    TextButton(onClick = { model.review(session) }) { Text("Analisar sessão") }
-                    if (state.reviewing == session.id) {
-                        val review = state.review
-                        if (review == null) Text("Lendo sessão…") else {
-                            Text("${review.source} · ${review.count} amostras")
-                            review.ddtCounts.forEach { (name, count) -> Text("$name · $count amostras") }
-                            OutlinedButton(onClick = { playback = session to review.durationMs }) { Text("Reproduzir sessão") }
-                            OxygenChart(review.tail)
-                            review.markers.forEach { Text(it) }
-                            SessionStatistics(review, baseline?.takeUnless { it.first.id == session.id })
-                            Row {
-                                TextButton(onClick = { baseline = session to review }) { Text("Usar como referência") }
-                                if (baseline != null) TextButton(onClick = { baseline = null }) { Text("Limpar") }
+                LoggerRow(sessionDate.format(session.updatedAt), if (legacy) "Sem veículo associado" else vehicle.name) {
+                    detailId = session.id
+                    model.review(session)
+                }
+            }
+        }
+        sessions.firstOrNull { it.id == detailId }?.let { session ->
+            LoggerDialog("Detalhe da sessão", sessionDate.format(session.updatedAt), "Logs", { detailId = null }) {
+                val review = state.review.takeIf { state.reviewing == session.id }
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    if (review == null) item {
+                        if (state.reviewing == session.id) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LoggerNotice("Sessão indisponível", state.message.ifBlank { "Abra a gravação novamente." })
+                    }
+                    else {
+                        item {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                                DashboardMetric("Duração", review.durationMs / 1000.0, "s", Modifier.weight(1f))
+                                DashboardMetric("Amostras", review.count.toDouble(), "", Modifier.weight(1f))
+                            }
+                        }
+                        item { Panel("Tensão das sondas") { OxygenChart(review.tail) } }
+                        item {
+                            Button(onClick = { playback = session to review.durationMs }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Reproduzir sessão")
+                            }
+                        }
+                        items(review.ddtCounts.entries.toList()) { (name, count) -> LoggerRow(name, "$count amostras") }
+                        items(review.markers) { LoggerRow(it) }
+                        item {
+                            Panel("Resumo") {
+                                SessionStatistics(review, baseline?.takeUnless { it.first.id == session.id })
+                                Row {
+                                    TextButton(onClick = { baseline = session to review }) { Text("Usar como referência") }
+                                    if (baseline != null) TextButton(onClick = { baseline = null }) { Text("Limpar") }
+                                }
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                        OutlinedButton(onClick = {
-                            pendingCsv = session
-                            exportCsv.launch("red-logger-${session.updatedAt.epochSecond}.csv")
-                        }) { Text("CSV") }
-                        OutlinedButton(onClick = {
-                            pendingZip = session
-                            exportZip.launch("red-logger-${session.updatedAt.epochSecond}.zip")
-                        }) { Text("ZIP") }
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                            OutlinedButton(modifier = Modifier.weight(1f), onClick = {
+                                pendingCsv = session
+                                exportCsv.launch("red-logger-${session.updatedAt.epochSecond}.csv")
+                            }) { Text("Exportar CSV") }
+                            OutlinedButton(modifier = Modifier.weight(1f), onClick = {
+                                pendingZip = session
+                                exportZip.launch("red-logger-${session.updatedAt.epochSecond}.zip")
+                            }) { Text("Exportar ZIP") }
+                        }
                     }
                 }
             }
+        }
+        playback?.let { (session, duration) ->
+            SessionPlayer(duration, { model.playback(session, it) }, { playback = null })
         }
     }
 
     @Composable
     private fun More(
         state: LoggerState, mode: ThemeMode, installedVersion: String, checking: Boolean,
-        checkNow: () -> Unit, setMode: (ThemeMode) -> Unit
+        checkNow: () -> Unit, setMode: (ThemeMode) -> Unit, vehicles: () -> Unit, scanner: () -> Unit
     ) {
-        Page("Mais", "Configurações e definição de módulos") {
+        var showUpdates by rememberSaveable { mutableStateOf(false) }
+        var showTheme by rememberSaveable { mutableStateOf(false) }
+        var technical by rememberSaveable { mutableStateOf(false) }
+        Page("Mais", "Configurações e ferramentas do REN LOGGER") {
             item {
-                Panel("Atualizações") {
-                    Text("Versão instalada $installedVersion")
-                    OutlinedButton(onClick = checkNow, enabled = !checking) {
-                        Text(if (checking) "Verificando…" else "Verificar atualizações")
-                    }
-                }
+                Text("Preferências", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(LoggerSpace.small))
+                LoggerRow("Aparência", "Tema ${mode.label.lowercase()}", open = { showTheme = true })
+                Spacer(Modifier.height(LoggerSpace.small))
+                LoggerRow("Veículos", "Gerenciar perfis", open = vehicles)
             }
             item {
-                Panel("Aparência") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                        ThemeMode.entries.forEach { option ->
-                            FilterChip(selected = mode == option, onClick = { setMode(option) },
-                                label = { Text(option.label) })
-                        }
-                    }
-                }
+                Text("Ferramentas", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(LoggerSpace.small))
+                LoggerRow("Importar definições DDT", "Arquivos JSON e layouts",
+                    open = { importDocuments.launch(arrayOf("*/*")) })
+                Spacer(Modifier.height(LoggerSpace.small))
+                LoggerRow("Scanner e monitor CAN", "Conexão e captura passiva", open = scanner)
             }
             item {
-                Panel("Base Renault CLIP") {
-                    ClipCatalogButton(model, state)
+                Text("Aplicativo", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(LoggerSpace.small))
+                LoggerRow("Atualizações", "Versão instalada $installedVersion", open = { showUpdates = true })
+                TextButton(onClick = { technical = !technical }) {
+                    Text(if (technical) "Ocultar ferramentas técnicas" else "Ferramentas técnicas")
                 }
-            }
-            item {
-                Panel("Bases DDT") {
-                    Button(onClick = { importDocuments.launch(arrayOf("*/*")) }) { Text("Importar JSON e layouts") }
-                    if (state.definitions.isEmpty()) Text("Nenhuma definição importada.")
-                }
+                if (technical) ClipCatalogButton(model, state)
             }
             items(state.definitions) { entry ->
                 Panel(entry.ecu ?: entry.name) {
@@ -439,6 +488,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (showTheme) LoggerDialog("Aparência", "Tema do aplicativo", "Mais", { showTheme = false }) {
+            LoggerTabs(ThemeMode.entries.map { it.label }, mode.ordinal) { setMode(ThemeMode.entries[it]) }
+        }
+        if (showUpdates) LoggerDialog("Atualizações", "REN LOGGER", "Mais", { showUpdates = false }) {
+            LoggerRow("Versão instalada", installedVersion)
+            Spacer(Modifier.height(LoggerSpace.medium))
+            Button(onClick = checkNow, enabled = !checking, modifier = Modifier.fillMaxWidth()) {
+                Text(if (checking) "Verificando…" else "Verificar atualização")
+            }
+        }
     }
 }
 
@@ -448,8 +507,7 @@ private fun Page(title: String, subtitle: String, content: androidx.compose.foun
         contentPadding = PaddingValues(LoggerSpace.medium),
         verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
         item {
-            Text(title, style = MaterialTheme.typography.headlineLarge)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ScreenHeading(title, subtitle)
         }
         content()
     }
@@ -481,18 +539,18 @@ private fun GlobalStatus(state: LoggerState) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.red_logger_mark), null, Modifier.size(32.dp))
                 Spacer(Modifier.width(LoggerSpace.small))
-                Column(Modifier.weight(1f)) {
-                    Text("REN LOGGER", style = MaterialTheme.typography.titleLarge,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                    Text("Advanced Renault Diagnostics", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Text("REN LOGGER", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                val connected = state.status.startsWith("Monitorando") && state.source != "Simulação"
                 if (state.recording) Text(String.format(Locale.ROOT, "REC  %02d:%02d:%02d",
                     elapsed / 3600, elapsed / 60 % 60, elapsed % 60), color = LoggerSpace.recording,
                     fontFamily = FontFamily.Monospace)
+                else LoggerStatus(when {
+                    connected -> "Conectado"
+                    state.source == "Simulação" && state.running -> "Simulação"
+                    state.running -> state.status
+                    else -> "Offline"
+                }, connected)
             }
-            val connection = if (state.running && state.source == "Simulação") "Simulação · ${state.status}" else state.status
-            Text(connection, style = MaterialTheme.typography.bodySmall)
             if (state.message.isNotBlank()) Text(state.message, style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -501,31 +559,31 @@ private fun GlobalStatus(state: LoggerState) {
 internal val sessionDate = DateTimeFormatter.ofPattern("dd/MM/yyyy · HH:mm:ss").withZone(ZoneId.systemDefault())
 
 private fun displayValue(value: Double, signal: Signal) =
-    String.format(Locale.getDefault(), "%.2f %s", value, signal.definition.unit)
+    if (signal.isOxygenVoltage()) formatMeasurement(value.toString(), signal.definition.unit, oxygen = true)
+    else String.format(Locale.getDefault(), "%.2f %s", value, signal.definition.unit)
 
 @Composable
 private fun OxygenChart(samples: List<Sample>) {
-    val end = samples.lastOrNull()?.elapsedMs ?: return
+    val end = samples.lastOrNull()?.elapsedMs ?: 0
     val begin = (end - 15_000).coerceAtLeast(0)
     val visible = samples.filter { it.elapsedMs >= begin && it.signal.pid in 0x14..0x15 }
     if (visible.none { it.value != null }) {
         Text("Sem amostras de tensão disponíveis.")
         return
     }
-    val darkChart = MaterialTheme.colorScheme.surface.luminance() < 0.4f
-    val pre = if (darkChart) androidx.compose.ui.graphics.Color(0xFF56B4E9) else androidx.compose.ui.graphics.Color(0xFF005A9C)
-    val post = if (darkChart) androidx.compose.ui.graphics.Color(0xFFF6AE42) else androidx.compose.ui.graphics.Color(0xFFA64500)
+    val pre = MaterialTheme.colorScheme.primary
+    val post = MaterialTheme.colorScheme.secondary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val minimum = minOf(0.0, visible.mapNotNull { it.value }.minOrNull() ?: 0.0)
     val maximum = maxOf(1.28, visible.mapNotNull { it.value }.maxOrNull() ?: 1.28)
-    Text("Tensão · últimos 15 s · %.2f a %.2f V".format(minimum, maximum),
+    Text("Últimos 15 s · ${formatMillivolts(minimum * 1000)} a ${formatMillivolts(maximum * 1000)} mV",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
         Text("━ Pré-catalisador", color = pre)
         Text("┄ Pós-catalisador", color = post)
     }
     Canvas(Modifier.fillMaxWidth().height(LoggerSpace.chart).semantics {
-        contentDescription = "Gráfico das tensões pré e pós-catalisador nos últimos quinze segundos"
+        contentDescription = "Gráfico das tensões pré e pós-catalisador em milivolts nos últimos quinze segundos"
     }) {
         for (line in 0..4) {
             val y = size.height * line / 4
