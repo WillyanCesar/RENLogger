@@ -11,7 +11,8 @@ import org.junit.jupiter.api.Test
 class RenaultOxygenTest {
     @Test fun pollsSanderoBothWaysWithoutCatalogOrIdentification() = runBlocking {
         val watches = sanderoOxygenWatches()
-        assertEquals(listOf("222449", "22244A"), watches.values.map { it.read.requestHex })
+        assertEquals(mapOf(0x14 to "222449", 0x15 to "22244A"),
+            watches.entries.associate { (signal, watch) -> signal.pid to watch.read.requestHex })
         val before = watches.getValue(signals.single { it.pid == 0x14 })
         val after = watches.getValue(signals.single { it.pid == 0x15 })
         val missing = pollGroup(listOf(before)) { _, _ -> throw DdtNoResponse() }

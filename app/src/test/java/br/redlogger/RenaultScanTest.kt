@@ -6,11 +6,29 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import kotlinx.coroutines.runBlocking
 
 class RenaultScanTest {
     // 26-byte synthetic frame using identifiers from the EMS312X catalog.
     private val sample = "61 80 00 00 00 00 00 44 30 30 31 20 00 00 00 00 00 DC 10 00 00 00 00 00 00 00"
 
+    @Test fun triesUdsWhenTheR2IdentificationDoesNotMatchTheCatalog() = runBlocking {
+        val uds = RenaultIdentity(69, "001", "ABCD", "1000")
+        val module = CatalogModule("ecu.json", "EMS", "Injection", "CAN", "7A", identities = setOf(uds))
+        val target = EcuScanTarget(injectionCanTarget, listOf(module))
+        val result = scanEcu(target) { _, request ->
+            when (request.requestHex) {
+                "2180" -> sample
+                "22F1A0" -> "62F1A045"
+                "22F18A" -> "62F18A303031"
+                "22F194" -> "62F19441424344"
+                "22F195" -> "62F19531303030"
+                else -> throw DdtNoResponse()
+            }
+        }
+        assertEquals(listOf(module), result.matches)
+        assertEquals(uds, result.identity)
+    }
     @Test fun parsesLegacyFrameAndRejectsNegativeTruncatedAndWrongService() {
         val identity = RenaultIdentity(68, "001", "00DC", "1000")
         assertEquals(identity, parseRenaultR2(sample))
