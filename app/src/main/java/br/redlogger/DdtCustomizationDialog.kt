@@ -23,7 +23,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 
-private data class ParameterRow(val name: String, val label: String,
+internal data class ParameterRow(val name: String, val label: String,
     val request: DdtCustomization? = null, val field: DdtCustomizationField? = null,
     val configuration: DdtConfiguration? = null, val read: DdtRead? = configuration?.read) {
     val key = listOf(request?.name ?: read?.name.orEmpty(), name, (field != null).toString())
@@ -221,7 +221,7 @@ private fun parameterValue(row: ParameterRow, value: String): String {
 }
 
 @Composable
-private fun ParameterCard(row: ParameterRow, expanded: Boolean, live: String?, code: String?,
+internal fun ParameterCard(row: ParameterRow, expanded: Boolean, live: String?, code: String?,
     desired: String?, writable: Boolean, onExpand: () -> Unit, change: (String?) -> Unit) {
     val field = row.field
     val status = live ?: if (field == null) "Somente leitura" else if (row.configuration == null) "Prévia offline" else "Valor ainda não lido"

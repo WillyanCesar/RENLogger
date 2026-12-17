@@ -8,13 +8,23 @@ import java.util.Locale
 
 internal data class DdtValueOption(val code: BigInteger, val label: String)
 
+internal val quickModeLabels = mapOf(
+    "ONE_FLASH_PER_CSW_MODE" to "1 piscada",
+    "THREE_FLASH_PER_CSW_MODE" to "3 piscadas",
+    "FIVE_FLASH_PER_CSW_MODE" to "5 piscadas",
+    "AUTO_FOLDING_ACTIVATION_DISABLE" to "Desativado",
+    "AUTO_FOLDING_ACTIVATION_IGN" to "Pela ignição",
+    "AUTO_FOLDING_ACTIVATION_UNLOCK" to "Ao destravar"
+)
+
 internal fun ddtOptions(definition: JsonObject): List<DdtValueOption> {
     val values = definition["lists"] as? JsonObject ?: return emptyList()
     return values.mapNotNull { (key, value) ->
         val code = key.toBigIntegerOrNull() ?: return@mapNotNull null
         val label = (value as? JsonPrimitive)?.contentOrNull?.trim()
             ?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
-        DdtValueOption(code, localizedDdtState(label))
+        if (label in setOf("MOTORWAY_FLASHER_STATUS_NOT_USED", "AUTO_FOLDING_ACTIVATION_NOT_USE")) return@mapNotNull null
+        DdtValueOption(code, quickModeLabels[label] ?: localizedDdtState(label))
     }.sortedBy { it.code }
 }
 

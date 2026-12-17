@@ -21,11 +21,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 internal enum class DdtSection(val label: String, private val terms: Regex) {
-    Tests("Testes", Regex("\\b(test\\w*|actuator\\w*|actionneur\\w*|atuador\\w*)\\b", RegexOption.IGNORE_CASE)),
-    Resets("Resets", Regex("reset|r[eé]initial|reinicial", RegexOption.IGNORE_CASE)),
-    Relearning("Reaprendizados", Regex("adaptation|adaptação|apprentissage|reaprend|learning", RegexOption.IGNORE_CASE));
+    Tests("AC · Testes", Regex("\\b(test\\w*|actuator\\w*|actionneur\\w*|atuador\\w*)\\b", RegexOption.IGNORE_CASE)),
+    Resets("RZ · Resets", Regex("reset|r[eé]initial|reinicial", RegexOption.IGNORE_CASE)),
+    Relearning("Reaprendizados", Regex("adaptation|adaptação|apprentissage|reaprend|learning", RegexOption.IGNORE_CASE)),
+    Scenarios("SC · Sequências DDT", Regex("(?!)"));
 
     fun matches(category: String, screen: DdtScreen): Boolean =
+        (this == Scenarios && screen.actions.any { it.steps.size > 1 }) ||
         terms.containsMatchIn("$category ${screen.name}") || screen.actions.any {
             terms.containsMatchIn(it.label) || it.requests.any(terms::containsMatchIn)
         }
@@ -39,11 +41,16 @@ internal fun DdtLayoutExplorer(
     connected: Boolean,
     readLive: suspend (DdtCanTarget, DdtRead) -> String,
     section: DdtSection? = null,
+    maintenance: (@Composable (RenaultModule, DdtLayout) -> Unit)? = null,
     configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, (Boolean) -> Unit) -> Unit)? = null
 ) {
+    var quick by remember(key) { mutableStateOf(false) }
     var show by remember(key) { mutableStateOf(false) }
     if (section == null) {
-        Button(onClick = { show = true }, modifier = Modifier.fillMaxWidth()) { Text("Abrir telas DDT") }
+        Button(onClick = { quick = false; show = true }, modifier = Modifier.fillMaxWidth()) { Text("Abrir telas DDT") }
+        OutlinedButton(onClick = { quick = true; show = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("★  Funções rápidas")
+        }
     } else {
         LoggerRow(section.label, open = { show = true })
     }
@@ -63,14 +70,19 @@ internal fun DdtLayoutExplorer(
         }
     }
     val goBack = { if (selected == null) show = false else selected = null }
-    LoggerDialog(selected?.name ?: section?.label ?: "Telas DDT", definition?.ecu
+    LoggerDialog(selected?.name ?: section?.label ?: if (quick) "Funções rápidas" else "Telas DDT", definition?.ecu
         ?: "Associe uma definição JSON para decodificar os valores.",
-        if (selected == null) "Módulo" else "Telas DDT", goBack, if (connected) "Conectado" else "Offline") {
+        if (selected == null) "Módulo" else if (quick) "Funções rápidas" else "Telas DDT", goBack, if (connected) "Conectado" else "Offline") {
                 val loaded = workspace
                 val screen = selected
+                if (section == DdtSection.Resets && screen == null && loaded?.module != null) {
+                    maintenance?.invoke(loaded.module, loaded.layout)
+                }
                 Box(Modifier.weight(1f)) {
                     if (loaded == null) {
                         Text(error ?: "Carregando layout…", Modifier.padding(vertical = LoggerSpace.medium))
+                    } else if (quick && screen == null) {
+                        QuickFunctionsList(loaded, key, connected, readLive, configure)
                     } else if (screen == null) {
                         DdtScreenList(loaded, section, query, { query = it }, { selected = it })
                     } else {
@@ -134,7 +146,7 @@ private fun DdtScreenList(
 }
 
 @Composable
-private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
+internal fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     target: DdtCanTarget?, connected: Boolean, readLive: suspend (DdtCanTarget, DdtRead) -> String,
     section: DdtSection? = null,
     configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, (Boolean) -> Unit) -> Unit)? = null,

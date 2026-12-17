@@ -29,6 +29,24 @@ internal class DdtReader(private val root: JsonObject) {
         }.groupBy({ it.first }, { it.second })
     }
 
+    fun uniqueRequest(name: String) = procedureRequests[name]?.singleOrNull()
+
+    fun family(read: DdtRead, field: String): String {
+        val data = definitions?.get(field) as? JsonObject
+        val code = data?.identText("codeMR")?.uppercase(Locale.ROOT)
+        if (code != null && code.matches(Regex("(PR|ET|ID)[0-9]{2,6}"))) return code
+        if (read.requestHex == "2180" || read.requestHex.startsWith("22F1") ||
+            data?.identText("bytesascii") == "true" && read.name.contains("ident", true)) return "ID"
+        if (data?.get("lists") is JsonObject || data?.identText("bitscount") == "1") return "ET"
+        return "PR"
+    }
+
+    fun quickWriteFields(): Set<String> = procedureRequests.values.flatten().flatMap { request ->
+        val command = request.identText("sentbytes").orEmpty()
+        if (command.startsWith("2E", true) || command.startsWith("3B", true))
+            (request["sendbyte_dataitems"] as? JsonObject)?.keys.orEmpty() else emptySet()
+    }.toSet()
+
     fun workshopRequiresAuthentication(name: String): Boolean {
         val command = procedureRequests[name]?.singleOrNull()?.string("sentbytes").orEmpty()
         return parseHex(command)?.firstOrNull() in setOf(0x27, 0x29)

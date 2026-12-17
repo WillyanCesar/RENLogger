@@ -529,6 +529,49 @@ internal class LoggerModel(private val app: Application) {
         }
     }
 
+    suspend fun resetMaintenance(ecu: RenaultModule, layout: DdtLayout, plan: ResetPlan,
+        audit: (String) -> Unit): String = withContext(Dispatchers.Main.immediate) {
+        val current = state.value
+        check(current.renaultCompatible && current.status.startsWith("Monitorando") &&
+            current.protocol == ElmProtocol.CAN_11_500 && plan in ecu.maintenancePlans(layout)) {
+            "Rotina incompatível com a ECU ou o protocolo"
+        }
+        val observed = checkNotNull(current.scans.singleOrNull {
+            it.target.target == ecu.target && it.matches.singleOrNull() == ecu.module && it.identity != null
+        }) { "Confirme a identidade do painel pela varredura" }
+        submitDdt { link, requested ->
+            val fresh = scanEcuWithSessions(observed.target) { address, read ->
+                readDdtResponse(link, address, read, restore = current.protocol)
+            }
+            check(fresh.identity == observed.identity && fresh.matches == observed.matches) { "Identificação divergente" }
+            suspend fun counter(): String {
+                val raw = readDdtResponse(link, ecu.target, plan.counter, restore = current.protocol)
+                val value = ecu.reader.decode(plan.counter, raw, decimalRaw = true)
+                    .single { it.name == plan.operation.counterField }
+                return "${checkNotNull(value.value)} ${value.unit}".trim()
+            }
+            val before = counter()
+            val obd = Obd(link, current.protocol)
+            for (pid in listOf(0x0D, 0x0C)) {
+                val sample = obd.sample(signals.single { it.pid == pid }) { 0L }
+                check(sample.value == 0.0) { "Confirme velocidade e rotação iguais a zero" }
+            }
+            fun validate() {
+                requested()
+                check(state.value.scans.any { it === observed } && !state.value.recording) { "Sessão alterada" }
+            }
+            validate()
+            audit("${plan.operation.label} · alvo anterior $before")
+            val message = runMaintenance(plan, ::validate,
+                { command -> exchangeMaintenance(link, ecu.target, current.protocol, plan.operation, command) }, audit)
+            val after = try { counter() } catch (failure: Exception) {
+                audit("$message · releitura indisponível")
+                throw failure
+            }
+            "$message · alvo anterior $before · atual $after".also(audit)
+        }
+    }
+
     suspend fun testDdtDisplay(ecu: RenaultModule, test: DdtDisplayTest, audit: (String) -> Unit) =
         withContext(Dispatchers.Main.immediate) {
             val current = state.value

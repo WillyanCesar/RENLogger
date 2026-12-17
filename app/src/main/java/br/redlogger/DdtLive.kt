@@ -71,6 +71,17 @@ internal suspend fun exchangeDdtDisplayTest(link: ElmLink, target: DdtCanTarget,
     }
 }
 
+internal suspend fun exchangeMaintenance(link: ElmLink, target: DdtCanTarget, protocol: ElmProtocol,
+    operation: MaintenanceReset, command: String): String {
+    require(command in setOf("1003", "1001", operation.command))
+    val prefix = when (command) {
+        "1003" -> listOf(0x50, 3)
+        "1001" -> listOf(0x50, 1)
+        else -> operation.reply.take(8).chunked(2).map { it.toInt(16) }
+    }
+    return validatedDdtReply(exchangeDdtCommand(link, target, command, protocol), command, prefix)
+}
+
 private suspend fun exchangeDdtCommand(link: ElmLink, target: DdtCanTarget, command: String,
     restore: ElmProtocol, defaultAddressConfigured: Boolean = false, retryNoData: Boolean = false): String {
     suspend fun adapter(command: String) {

@@ -79,6 +79,15 @@ private val displayConfigurationFields = mapOf(
     "WelcomeSequenceInhibition_CF" to "Sequência de boas-vindas do painel"
 )
 private val bodyConfigurationFields = mapOf(
+    "AUTO_LOCK_WITH_SPEED_OR_PRANGE_CF" to "Travamento automático por velocidade ou posição P",
+    "SINGLE_DOOR_OPENING_CF" to "Destravamento seletivo da porta",
+    "AUTO_RELOCK_BY_TIMEOUT_CF" to "Retravamento automático por tempo",
+    "REAR_WIPER_CF" to "Presença do limpador traseiro",
+    "REAR_WIPER_WITH_REVERSE_CF" to "Limpador traseiro ao engatar a ré",
+    "REAR_DROP_WIPE_CF" to "Varredura adicional após a lavagem traseira",
+    "FOLLOW_ME_HOME_CF" to "Follow Me Home",
+    "MOTORWAY_FLASH_NB_CF" to "Seta de conforto · número de piscadas",
+    "AUTO_FOLDING_ACTIVATION_CF" to "Rebatimento automático dos retrovisores",
     "WELCOME_CF" to "Boas-vindas",
     "WELCOME_WITH_PUDDLE_CF_S" to "Luzes de cortesia nas boas-vindas",
     "AMBIENT_LIGHT_FORCED_BY_DAY_CF" to "Iluminação ambiente durante o dia"
@@ -137,7 +146,9 @@ private fun parseDisplayConfiguration(node: JsonObject, reads: List<DdtRead>, de
     if (options.isEmpty() && decimal == null) return null
     if (options.isNotEmpty() && (definition.identText("signed") == "true" || definition.identText("scaled") == "true")) return null
     if (!fullWidth && field != "User_1 setting(Brightness)" && (field == "Language_CF" || ddtToggle(options) == null)) return null
-    if ((body || field.startsWith("DisplayableLanguage_") || field == "WelcomeSequenceInhibition_CF") &&
+    val listedMode = field in setOf("MOTORWAY_FLASH_NB_CF", "AUTO_FOLDING_ACTIVATION_CF")
+    if (listedMode && (!fullWidth || options.size < 2 || options.any { it.label !in quickModeLabels.values })) return null
+    if (((body && !listedMode) || field.startsWith("DisplayableLanguage_") || field == "WelcomeSequenceInhibition_CF") &&
         ddtToggle(options) == null) return null
     return DdtConfiguration(field, label, read, byteCount, packing.little, options, decimal,
         packing.takeUnless { fullWidth }, node.identText("name"))

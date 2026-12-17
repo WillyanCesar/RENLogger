@@ -483,6 +483,17 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                                 connected = canScan && target != null,
                                 readLive = readIdentity,
                                 section = section,
+                                maintenance = { ecu, layout ->
+                                    val profiles = remember(context) {
+                                        VehicleProfiles(context.getSharedPreferences("ren-vehicle-profiles", 0))
+                                    }
+                                    val vehicle = remember(ecu) { profiles.selected(profiles.load()) }
+                                    val store = remember(context) { context.getSharedPreferences("ren-module-fault-history", 0) }
+                                    val historyKey = moduleHistoryKey(vehicle.id, entry.filename, ecu.target)
+                                    val ready = canScan && state.protocol == ElmProtocol.CAN_11_500 &&
+                                        state.scans.any { it.target.target == ecu.target && it.matches.singleOrNull() == entry }
+                                    MaintenanceMenu(ecu, layout, model, ready) { appendModuleHistory(store, historyKey, it) }
+                                },
                                 configure = { ecu, changes, close ->
                                     val scan = state.scans.singleOrNull {
                                         it.target.target == ecu.target && it.matches.singleOrNull() == entry

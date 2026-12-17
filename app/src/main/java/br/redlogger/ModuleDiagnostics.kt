@@ -24,6 +24,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     if (!show) return
     var module by remember { mutableStateOf<RenaultModule?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var family by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var faults by remember { mutableStateOf<List<ModuleFaultRecord>?>(null) }
     var detail by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -97,7 +98,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     LoggerDialog(if (page == 0) "Parâmetros do módulo" else "Falhas do módulo",
         "${entry.name} · CAN ${target.tx} → ${target.rx}", "Módulo", { if (!clearing) show = false }) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
-                LoggerTabs(listOf("Parâmetros", "Falhas"), page) { if (!clearing) page = it }
+                LoggerTabs(listOf("Sinais DDT", "DF · Falhas"), page) { if (!clearing) page = it }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val ecu = module
                 if (ecu == null) {
@@ -108,11 +109,13 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     ecu.reader.reads.flatMap { read -> read.fields.keys.map { Watch(ecu, read, it) } }.distinctBy { it.id }
                 }
                 val groups = remember(all) { all.associate { it.id to it.parameterGroup() } }
-                val visible = remember(all, groups, group, query) {
+                val families = remember(all) { all.associate { it.id to ecu.reader.family(it.read, it.field) } }
+                val visible = remember(all, groups, group, query, family) {
                     val term = diagnosticText(query.trim())
                     all.filter { watch ->
+                        (family.isEmpty() || families.getValue(watch.id).startsWith(family)) &&
                         (group == null || groups[watch.id] == group) &&
-                            diagnosticText("${watch.field} ${watch.read.name} ${watch.read.requestHex} " +
+                            diagnosticText("${families[watch.id]} ${watch.field} ${watch.read.name} ${watch.read.requestHex} " +
                                 ecu.reader.fieldComment(watch.field).orEmpty()).contains(term)
                     }
                 }
@@ -123,7 +126,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     else localWatches.mapNotNull { ecu.reader.torquePid(it.read, it.field) }.distinct()
                 }
                 val listState = rememberLazyListState()
-                LaunchedEffect(query, group, faults, detail) { listState.scrollToItem(0) }
+                LaunchedEffect(query, group, faults, detail, family) { listState.scrollToItem(0) }
                 val request = ecu.faults
                 if (page == 1 && request == null) Text("Sem leitura de falhas compatível nesta definição.")
                 if (page == 1 && request != null) Button(modifier = Modifier.fillMaxWidth(),
@@ -153,12 +156,24 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     state.status.startsWith("Monitorando") && !state.recording && !reading && !clearing
                 val canConfigure = uniqueMatch && state.renaultCompatible &&
                     state.status.startsWith("Monitorando") && !state.recording && !reading && !clearing
+                if (page == 0) {
+                    LoggerTabs(listOf("Todos", "PR", "ET", "ID"), listOf("", "PR", "ET", "ID").indexOf(family)) {
+                        family = listOf("", "PR", "ET", "ID")[it]
+                        group = null
+                    }
+                    Text(when (family) {
+                        "PR" -> "Parâmetros medidos · DDT"
+                        "ET" -> "Estados e valores enumerados · DDT"
+                        "ID" -> "Identificação · DDT"
+                        else -> "PR · Parâmetros   ET · Estados   ID · Identificação"
+                    }, style = MaterialTheme.typography.bodySmall)
+                }
                 if (ecu.configurations.isNotEmpty()) {
-                    OutlinedButton(enabled = canConfigure, onClick = { showConfiguration = true }) { Text("Personalizar parâmetros") }
+                    OutlinedButton(enabled = canConfigure, onClick = { showConfiguration = true }) { Text("CF / VP · Personalizar parâmetros") }
                     TextButton(enabled = canConfigure, onClick = { showRestore = true }) { Text("Restaurar backup DDT") }
                 }
                 if (ecu.displayTests.isNotEmpty()) {
-                    OutlinedButton(enabled = canConfigure, onClick = { showActuatorTest = true }) { Text("Testar tela multimídia") }
+                    OutlinedButton(enabled = canConfigure, onClick = { showActuatorTest = true }) { Text("AC · Testar tela multimídia") }
                 }
                 if (showActuatorTest && ecu.displayTests.isNotEmpty()) {
                     DdtDisplayTestDialog(ecu, canConfigure, model, ::saveHistory) { showActuatorTest = false }
@@ -313,7 +328,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     if (page == 0) items(visible, key = { it.id }) { watch ->
                         val value = state.live[watch.id]
                         LoggerCard(Modifier.fillMaxWidth()) {
-                        ListItem(headlineContent = { Text(explainDdtItem(watch.field, DdtItemRole.Parameter).translation ?: watch.field) },
+                        ListItem(headlineContent = { Text("${families[watch.id]} · " + (explainDdtItem(watch.field, DdtItemRole.Parameter).translation ?: watch.field)) },
                             supportingContent = {
                                 Column {
                                     val measurement = watch.oxygenMeasurement()
