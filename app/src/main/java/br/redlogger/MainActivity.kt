@@ -44,6 +44,7 @@ import java.util.Locale
 private enum class Destination(val label: String, val icon: ImageVector, val inNav: Boolean = true) {
     Home("Início", Icons.Default.Home), Ecus("ECUs", Icons.AutoMirrored.Filled.List),
     Diagnostics("Diagnóstico", Icons.Default.Info), Logs("Logs", Icons.Default.DateRange),
+    Manuals("Manuais", Icons.Default.Menu),
     More("Mais", Icons.Default.MoreVert),
     Bluetooth("Scanner", Icons.Default.Settings, false), Vehicles("Veículos", Icons.Default.Home, false)
 }
@@ -224,6 +225,7 @@ class MainActivity : ComponentActivity() {
                                 Destination.Ecus -> Ecus(state)
                                 Destination.Diagnostics -> Diagnostics(state, selectedVehicle)
                                 Destination.Logs -> Logs(state, selectedVehicle)
+                                Destination.Manuals -> ManualsScreen()
                                 Destination.More -> More(state, mode, installedVersion, checking, checkNow, setMode,
                                     vehicles = { destination = Destination.Vehicles },
                                     scanner = { destination = Destination.Bluetooth })
@@ -440,7 +442,7 @@ class MainActivity : ComponentActivity() {
         var showUpdates by rememberSaveable { mutableStateOf(false) }
         var showTheme by rememberSaveable { mutableStateOf(false) }
         var technical by rememberSaveable { mutableStateOf(false) }
-        Page("Mais", "Configurações e ferramentas do REN LOGGER") {
+        Page("Mais", "Configurações e ferramentas do RENLogger") {
             item {
                 Text("Preferências", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(LoggerSpace.small))
@@ -477,7 +479,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (key != null && entry.screens.isNotEmpty()) {
                         val definition = matchingDefinition(entry.name, state.definitions)
-                        for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
+                        for (section in listOf(null) + DdtSection.entries) {
                             androidx.compose.runtime.key(section) {
                                 DdtLayoutExplorer(key, definition, model::openDdtLayout,
                                     state.status.startsWith("Monitorando") && state.source != "Simulação" && !state.recording,
@@ -491,7 +493,7 @@ class MainActivity : ComponentActivity() {
         if (showTheme) LoggerDialog("Aparência", "Tema do aplicativo", "Mais", { showTheme = false }) {
             LoggerTabs(ThemeMode.entries.map { it.label }, mode.ordinal) { setMode(ThemeMode.entries[it]) }
         }
-        if (showUpdates) LoggerDialog("Atualizações", "REN LOGGER", "Mais", { showUpdates = false }) {
+        if (showUpdates) LoggerDialog("Atualizações", "RENLogger", "Mais", { showUpdates = false }) {
             LoggerRow("Versão instalada", installedVersion)
             Spacer(Modifier.height(LoggerSpace.medium))
             Button(onClick = checkNow, enabled = !checking, modifier = Modifier.fillMaxWidth()) {
@@ -539,7 +541,7 @@ private fun GlobalStatus(state: LoggerState) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.red_logger_mark), null, Modifier.size(32.dp))
                 Spacer(Modifier.width(LoggerSpace.small))
-                Text("REN LOGGER", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("RENLogger", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 val connected = state.status.startsWith("Monitorando") && state.source != "Simulação"
                 if (state.recording) Text(String.format(Locale.ROOT, "REC  %02d:%02d:%02d",
                     elapsed / 3600, elapsed / 60 % 60, elapsed % 60), color = LoggerSpace.recording,

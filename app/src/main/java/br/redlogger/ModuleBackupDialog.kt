@@ -16,7 +16,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
-private data class BackupDefinition(val reader: DdtReader, val digest: String)
+private data class BackupDefinition(val reader: DdtReader, val digest: String, val configurationReads: List<DdtRead>)
 
 @Composable
 internal fun ModuleBackupDialog(entry: CatalogModule, archive: EcuArchive, model: LoggerModel,
@@ -51,7 +51,10 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
         try {
             definition = withContext(Dispatchers.IO) {
                 val text = archive.entry(entry.filename)
-                BackupDefinition(DdtReader(Json.parseToJsonElement(text).jsonObject), definitionDigest(text))
+                val reader = DdtReader(Json.parseToJsonElement(text).jsonObject)
+                val reads = (reader.displayConfigurations() + reader.displayConfigurations(body = true))
+                    .map(DdtConfiguration::read).distinctBy(DdtRead::requestHex)
+                BackupDefinition(reader, definitionDigest(text), reads)
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { status = e.message ?: "Falha ao abrir definição" }
@@ -108,19 +111,19 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
     val selected = state.watches.asSequence().filter { it.ecu.module == entry && it.ecu.target == target }
         .map { it.read }.distinctBy { it.requestHex }.take(101).toList()
 
-    fun capture(asBase: Boolean) {
+    fun capture(asBase: Boolean, requests: List<DdtRead> = selected) {
         val destination = target ?: return
         val ecu = identity ?: return
         val digest = definition?.digest ?: return
-        if (!canCapture || selected.size !in 1..100 || busy) return
+        if (!canCapture || requests.size !in 1..100 || busy) return
         busy = true
         val responses = linkedMapOf<String, String>()
         val created = Instant.now()
         scope.launch {
             var captureError: String? = null
             try {
-                selected.forEachIndexed { index, request ->
-                    status = "Lendo ${index + 1} de ${selected.size}"
+                requests.forEachIndexed { index, request ->
+                    status = "Lendo ${index + 1} de ${requests.size}"
                     val response = try { model.readDdt(destination, request) }
                     catch (_: DdtNoResponse) { return@forEachIndexed }
                     catch (_: DdtResponseMismatch) { return@forEachIndexed }
@@ -131,10 +134,10 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
             finally { busy = false }
             if (responses.isNotEmpty()) {
                 val backup = ModuleBackup(ModuleBackupIdentity(vehicle.id, entry.filename, digest, destination, ecu),
-                    created, selected.size, responses.toMap())
+                    created, requests.size, responses.toMap(), state.vin.takeIf(::validBackupVin))
                 if (asBase) base = backup else next = backup
             }
-            status = listOfNotNull("${responses.size} de ${selected.size} respostas capturadas", captureError)
+            status = listOfNotNull("${responses.size} de ${requests.size} respostas capturadas", captureError)
                 .joinToString(" · ")
         }
     }
@@ -153,12 +156,37 @@ private fun ModuleBackupContent(entry: CatalogModule, archive: EcuArchive, model
                 val live = ready && canCapture && target != null && identity != null && selected.size in 1..100
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     item { Text("Backup do módulo", style = MaterialTheme.typography.titleMedium) }
+                    item {
+                        val registers = definition?.configurationReads.orEmpty()
+                        TextButton(enabled = ready && canCapture && scanned?.matches?.size == 1 &&
+                            identity != null && registers.size in 1..100,
+                            onClick = { capture(true, registers) }) { Text("Capturar registros de configuração") }
+                        TextButton(enabled = ready, onClick = {
+                            val digest = definition?.digest ?: return@TextButton
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val saved = model.lastAutomaticBackup(vehicle.id, entry.filename, digest)
+                                    if (saved != null) base = saved
+                                    status = if (saved == null) "Nenhum backup automático neste módulo."
+                                        else "Backup automático aberto no espaço A."
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    status = failure.message ?: "Falha ao abrir backup automático"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }) { Text("Abrir último backup automático") }
+                    }
                     listOf("A" to base, "B" to next).forEach { (slot, backup) ->
                         item(key = slot) {
                             val first = slot == "A"
                             HorizontalDivider()
                             Text("Backup $slot", style = MaterialTheme.typography.titleMedium)
                             if (backup != null) {
+                                backup.vin?.let { Text("VIN $it") }
                                 Text("${backup.created} · ${backup.responses.size}/${backup.requested} respostas")
                                 Text("${backup.identity.vehicleId} · ${backup.identity.ecu.software} · CAN " +
                                     "${backup.identity.target.tx}/${backup.identity.target.rx}")

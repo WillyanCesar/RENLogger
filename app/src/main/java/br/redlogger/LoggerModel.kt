@@ -48,6 +48,7 @@ internal class LoggerModel(private val app: Application) {
     private val mutable = MutableStateFlow(LoggerState())
     val state = mutable.asStateFlow()
     private val archive = SessionArchive(File(app.filesDir, "sessoes"), File(app.filesDir, "ultima-sessao.csv"))
+    private val automaticBackups = AutomaticModuleBackups(File(app.filesDir, "ddt-backups"))
     private val catalog = DdtLibrary(File(app.filesDir, "ddt"))
     private val catalogLock = kotlinx.coroutines.sync.Mutex()
     private var freezeRequested = false
@@ -203,6 +204,8 @@ internal class LoggerModel(private val app: Application) {
         job = scope.launch(start = CoroutineStart.LAZY) {
             var status = "Desconectado"
             var measured: MeasuredElmLink? = null
+            var resumeScans = emptyList<EcuScanResult>()
+            var resumeWatches = emptyList<Watch>()
             val start = SystemClock.elapsedRealtime()
             try {
                 withElmRecovery(reconnect = !simulated, onRetry = { attempt, failure ->
@@ -221,6 +224,14 @@ internal class LoggerModel(private val app: Application) {
                     freezeRequested = false
                     marker = null
                     finishRecording()
+                    val snapshot = state.value
+                    if (snapshot.watches.isNotEmpty()) {
+                        resumeWatches = snapshot.watches
+                        resumeScans = snapshot.scans.filter { scan ->
+                            snapshot.watches.any { it.ecu.target == scan.target.target } &&
+                                scan.identity != null && scan.matches.size == 1
+                        }
+                    }
                     clearRenault()
                 }) {
                     val link = linkFactory()
@@ -259,6 +270,7 @@ internal class LoggerModel(private val app: Application) {
                         val oxygenSignals = oxygen.entries.associate { (signal, watch) -> watch.id to signal }
                         val oxygenRetry = ElmReadBackoff<String>()
                         val obdRetry = ElmReadBackoff<Int>()
+                        val ddtRetry = ElmReadBackoff<String>()
                         var previousOxygenCycle: Long? = null
                         val detected = obd.detectedProtocol()
                         val adapterLabel = buildString {
@@ -266,9 +278,25 @@ internal class LoggerModel(private val app: Application) {
                             if (detected != null) append(" · $detected")
                             if (profile.isEmpty()) append(" · OBD-II indisponível, use ECUs")
                         }
+                        if (resumeWatches.isNotEmpty()) {
+                            val confirmed = resumeScans.mapNotNull { previous ->
+                                val result = scanEcuWithSessions(previous.target) { address, request ->
+                                    readDdtResponse(it, address, request, restore = protocol)
+                                }
+                                result.takeIf { it.identity == previous.identity && it.matches == previous.matches }
+                            }
+                            val restored = resumeWatches.filter { watch ->
+                                confirmed.any { it.target.target == watch.ecu.target && it.matches.single() == watch.ecu.module }
+                            }
+                            mutable.update { current -> current.copy(scans = confirmed, watches = restored,
+                                message = current.message + " Leituras DDT retomadas: ${restored.size}/${resumeWatches.size}.") }
+                            resumeScans = emptyList()
+                            resumeWatches = emptyList()
+                        }
                         mutable.update { current -> current.copy(status = "Monitorando · $adapterLabel") }
                         var cursor = 0
                         while (isActive) {
+                            if (ddtJob != null) runDdtJob(it)
                             val dueOxygen = oxygenGroups.filter { group ->
                                 oxygenRetry.isDue(group.first().read.requestHex, SystemClock.elapsedRealtime())
                             }
@@ -328,7 +356,9 @@ internal class LoggerModel(private val app: Application) {
                                 }
                                 if (ddtJob != null) runDdtJob(it)
                                 else {
-                                    val groups = watchGroups(state.value.watches)
+                                    val groups = watchGroups(state.value.watches.filter {
+                                        ddtRetry.isDue(it.id, SystemClock.elapsedRealtime())
+                                    })
                                     if (groups.isNotEmpty()) {
                                         cursor %= groups.size
                                         val group = groups[cursor++]
@@ -338,6 +368,10 @@ internal class LoggerModel(private val app: Application) {
                                         }
                                         val elapsed = SystemClock.elapsedRealtime() - start
                                         val current = state.value
+                                        for (watch in group) {
+                                            val value = values.getValue(watch.id)
+                                            ddtRetry.received(watch.id, value.quality == "ok", SystemClock.elapsedRealtime())
+                                        }
                                         val active = group.filter { watch -> current.watches.any { w -> w === watch } }
                                         mutable.update { old -> old.copy(live = old.live + active.associate { watch ->
                                             watch.id to values.getValue(watch.id)
@@ -370,6 +404,22 @@ internal class LoggerModel(private val app: Application) {
             }
         }
         job?.start()
+    }
+
+    suspend fun identifyModule(target: EcuScanTarget) = withContext(Dispatchers.Main.immediate) {
+        val current = state.value
+        check(current.renaultCompatible && current.status.startsWith("Monitorando")) {
+            "Conecte o adaptador em CAN antes de identificar o módulo"
+        }
+        require(target.target.tx.length == current.protocol.canIdLength)
+        val session = connectionIdentity
+        val result = submitDdt { link, ensureRequested ->
+            scanEcuWithSessions(target) { address, request ->
+                readDdtResponse(link, address, request, restore = current.protocol)
+            }.also { ensureRequested() }
+        }
+        check(connectionIdentity != null && connectionIdentity === session) { "A conexão mudou durante a identificação" }
+        acceptScan(result)
     }
 
     suspend fun readDdt(target: DdtCanTarget, request: DdtRead): String = withContext(Dispatchers.Main.immediate) {
@@ -415,6 +465,9 @@ internal class LoggerModel(private val app: Application) {
             }
         }
 
+    suspend fun lastAutomaticBackup(vehicleId: String, definition: String, digest: String): ModuleBackup? =
+        withContext(Dispatchers.IO) { automaticBackups.latest(vehicleId, definition, digest) }
+
     suspend fun configureDdt(ecu: RenaultModule, field: DdtConfiguration, input: String,
         audit: (String) -> Unit, backup: ModuleBackup? = null): DdtConfigurationResult =
         configureDdtChanges(ecu, listOf(DdtConfigurationChange(field, input)), audit, backup)
@@ -433,27 +486,46 @@ internal class LoggerModel(private val app: Application) {
         val identity = checkNotNull(observed?.identity?.takeIf { observed.matches.singleOrNull() == ecu.module }) {
             "A gravação exige uma única definição confirmada na varredura"
         }
+        val profiles = VehicleProfiles(app.getSharedPreferences("ren-vehicle-profiles", 0))
+        val currentVehicle = profiles.selected(profiles.load())
+        val backupIdentity = ModuleBackupIdentity(currentVehicle.id, ecu.module.filename,
+            checkNotNull(ecu.definitionSha256), ecu.target, identity)
         if (backup != null) {
-            val change = requireNotNull(changes.singleOrNull()) { "Restaure um campo do backup por vez" }
-            val profiles = VehicleProfiles(app.getSharedPreferences("ren-vehicle-profiles", 0))
-            val currentVehicle = profiles.selected(profiles.load())
-            val expected = ModuleBackupIdentity(currentVehicle.id, ecu.module.filename,
-                checkNotNull(ecu.definitionSha256), ecu.target, identity)
-            require(ddtRestoreValues(backup, expected, listOf(field)).singleOrNull()?.input == change.input) {
-                "O backup não contém o valor selecionado em formato restaurável"
+            require(backup.vin == null || !validBackupVin(current.vin) || backup.vin == current.vin) {
+                "O VIN lido não corresponde ao backup"
+            }
+            val savedValues = ddtRestoreValues(backup, backupIdentity, changes.map { it.field })
+                .associate { it.field to it.input }
+            require(changes.all { savedValues[it.field] == it.input }) {
+                "O backup não contém todos os valores solicitados em formato restaurável"
             }
         }
         val labels = changes.joinToString(", ") { it.field.label }
         submitDdt { link, ensureRequested ->
-            executeDdtChanges(ecu, identity, changes,
-                read = { address, request -> readDdtResponse(link, address, request, restore = current.protocol) },
-                audit = audit,
-                write = { value ->
-                    ensureRequested()
-                    check(state.value.scans.any { it === observed }) { "A identificação do módulo mudou durante a consulta" }
-                    audit("$labels · envio autorizado · confirmação pendente")
-                    writeDdtConfiguration(link, ecu.target, current.protocol, field, value)
-                })
+            var sent = false
+            try {
+                executeDdtChanges(ecu, identity, changes,
+                    read = { address, request -> readDdtResponse(link, address, request, restore = current.protocol) },
+                    audit = audit,
+                    saveOriginal = { response ->
+                        val saved = ModuleBackup(backupIdentity, java.time.Instant.now(), 1,
+                            mapOf(field.read.requestHex to response), current.vin.takeIf(::validBackupVin))
+                        withContext(Dispatchers.IO) { automaticBackups.save(saved) }
+                        audit("$labels · backup anterior salvo")
+                    },
+                    write = { value ->
+                        ensureRequested()
+                        check(state.value.scans.any { it === observed }) { "A identificação do módulo mudou durante a consulta" }
+                        audit("$labels · envio autorizado · confirmação pendente")
+                        sent = true
+                        writeDdtConfiguration(link, ecu.target, current.protocol, field, value)
+                    })
+            } catch (failure: Exception) {
+                if (sent && (isElmConnectionFailure(failure) || failure is CancellationException || failure is DdtNoResponse)) {
+                    audit("$labels · resultado indeterminado · confira a leitura antes de repetir a gravação")
+                }
+                throw failure
+            }
         }
     }
 
@@ -647,7 +719,7 @@ internal class LoggerModel(private val app: Application) {
             mutable.update { it.copy(oxygenStatus = "Falha ao ler a base ECU: ${failure.message}") }
             return emptyMap()
         }
-        val result = scanEcu(EcuScanTarget(injectionCanTarget, candidates)) { target, read ->
+        val result = scanEcuWithSessions(EcuScanTarget(injectionCanTarget, candidates)) { target, read ->
             readDdtResponse(link, target, read, defaultAddressConfigured = true)
         }
         val module = try {

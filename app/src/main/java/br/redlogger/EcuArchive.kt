@@ -250,9 +250,11 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
         candidates = null
         scanTask = scope.launch {
             try {
-                val targets = withContext(Dispatchers.IO) { archive.scanTargets(scopeModules, state.protocol) }
+                val targets = withContext(Dispatchers.IO) { archive.scanTargets(catalog, state.protocol)
+                    .filter { target -> target.modules.any { it in scopeModules } } }
                 scanCount = targets.size
-                skippedDefinitions = scopeModules.size - targets.flatMap(EcuScanTarget::modules).distinctBy(CatalogModule::filename).size
+                val scannedFiles = targets.flatMap(EcuScanTarget::modules).map(CatalogModule::filename).toSet()
+                skippedDefinitions = scopeModules.count { it.filename !in scannedFiles }
                 if (targets.isEmpty()) {
                     scanStatus = "Nenhum endereço CAN compatível nesta seleção."
                     return@launch
@@ -260,7 +262,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                 var completed = 0
                 for (target in targets) {
                     scanStatus = "Consultando CAN ${target.target.tx} → ${target.target.rx}"
-                    model.acceptScan(scanEcu(target, readIdentity))
+                    model.identifyModule(target)
                     completed++
                     scanProgress = completed
                 }
@@ -459,7 +461,7 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                         if (matched) "Identificação correspondente à varredura."
                         else "Abra o resultado da varredura para consultar o módulo no veículo.")
                     Text("Diagnóstico do módulo", style = MaterialTheme.typography.titleMedium)
-                    if (entry.hasLayout) for (section in listOf(null, DdtSection.Tests, DdtSection.Resets)) {
+                    if (entry.hasLayout) for (section in listOf(null) + DdtSection.entries) {
                         key(section) {
                             DdtLayoutExplorer(
                                 key = entry.filename + ".layout",
@@ -488,24 +490,13 @@ internal fun EcuCatalogScreen(model: LoggerModel, state: LoggerState, canScan: B
                                     val profiles = remember(context) {
                                         VehicleProfiles(context.getSharedPreferences("ren-vehicle-profiles", 0))
                                     }
-                                    val vehicle = remember(ecu) { profiles.selected(profiles.load()) }
+                                    val vehicle = profiles.selected(profiles.load())
                                     val history = remember(context) {
                                         context.getSharedPreferences("ren-module-fault-history", 0)
                                     }
                                     val historyKey = moduleHistoryKey(vehicle.id, entry.filename, ecu.target)
-                                    val identity = scan?.identity?.let {
-                                        ModuleBackupIdentity(vehicle.id, entry.filename, checkNotNull(ecu.definitionSha256), ecu.target, it)
-                                    }
-                                    val ready = canScan && identity != null
                                     val audit: (String) -> Unit = { appendModuleHistory(history, historyKey, it) }
-                                    val single = changes.singleOrNull()
-                                    if (single != null) {
-                                        DdtConfigurationDialog(ecu, ready, model, identity, audit,
-                                            initialField = single.field, initialInput = single.input,
-                                            contextual = true, close = close)
-                                    } else {
-                                        DdtConfigurationBatchDialog(ecu, changes, ready, model, audit, close)
-                                    }
+                                    DdtConfigurationBatchDialog(ecu, changes, canScan && scan?.identity != null, model, audit, close)
                                 }
                             )
                         }

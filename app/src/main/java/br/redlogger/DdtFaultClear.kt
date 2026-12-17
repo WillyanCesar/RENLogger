@@ -21,7 +21,7 @@ internal suspend fun executeDdtFaultClear(ecu: RenaultModule, expected: RenaultI
     acknowledged: () -> Unit): DdtFaultClearResult {
     require(ecu.canClearFaults) { "A definição não declara uma limpeza DTC compatível" }
     val request = checkNotNull(ecu.faults)
-    val identification = scanEcu(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
+    val identification = scanEcuWithSessions(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
     check(identification.identity == expected && identification.matches.singleOrNull() == ecu.module) {
         "A identificação atual da ECU não corresponde ao módulo confirmado"
     }

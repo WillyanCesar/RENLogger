@@ -40,7 +40,7 @@ class RecordingService : Service() {
             val stop = PendingIntent.getService(this, 1, Intent(this, RecordingService::class.java).setAction(STOP),
                 PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.red_logger_mark)
+                .setSmallIcon(R.drawable.ren_recording_notification)
                 .setContentTitle("RED Logger · gravação ativa")
                 .setContentText("Coletando telemetria do adaptador Bluetooth")
                 .setContentIntent(open)

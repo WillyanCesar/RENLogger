@@ -22,7 +22,8 @@ import androidx.compose.ui.window.DialogProperties
 
 internal enum class DdtSection(val label: String, private val terms: Regex) {
     Tests("Testes", Regex("\\b(test\\w*|actuator\\w*|actionneur\\w*|atuador\\w*)\\b", RegexOption.IGNORE_CASE)),
-    Resets("Resets", Regex("(?<![\\p{L}\\p{N}])(reset\\p{L}*|reinitial\\p{L}*|réinitial\\p{L}*|reinicial\\p{L}*|adaptation\\p{L}*|adaptação|apprentissage\\p{L}*)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE));
+    Resets("Resets", Regex("reset|r[eé]initial|reinicial", RegexOption.IGNORE_CASE)),
+    Relearning("Reaprendizados", Regex("adaptation|adaptação|apprentissage|reaprend|learning", RegexOption.IGNORE_CASE));
 
     fun matches(category: String, screen: DdtScreen): Boolean =
         terms.containsMatchIn("$category ${screen.name}") || screen.actions.any {
@@ -38,7 +39,7 @@ internal fun DdtLayoutExplorer(
     connected: Boolean,
     readLive: suspend (DdtCanTarget, DdtRead) -> String,
     section: DdtSection? = null,
-    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, () -> Unit) -> Unit)? = null
+    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, (Boolean) -> Unit) -> Unit)? = null
 ) {
     var show by remember(key) { mutableStateOf(false) }
     if (section == null) {
@@ -73,7 +74,7 @@ internal fun DdtLayoutExplorer(
                     } else if (screen == null) {
                         DdtScreenList(loaded, section, query, { query = it }, { selected = it })
                     } else {
-                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive, section, configure) }
+                        key(screen.name) { DdtScreenContent(screen, loaded, DdtCanTarget.from(definition), connected, readLive, section, configure, definition?.ecu) }
                     }
                 }
     }
@@ -100,11 +101,11 @@ private fun DdtScreenList(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-        if (section == DdtSection.Resets) {
+        if (section != DdtSection.Tests && section != null) {
             Text("Procedimentos da definição DDT • consulta", color = MaterialTheme.colorScheme.primary)
         }
         OutlinedTextField(query, changeQuery, modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (section == DdtSection.Resets) "Buscar procedimento ou categoria" else "Buscar tela ou categoria") },
+            label = { Text(if (section != DdtSection.Tests && section != null) "Buscar procedimento ou categoria" else "Buscar tela ou categoria") },
             singleLine = true)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(LoggerSpace.tight)) {
             if (groups.isEmpty()) item { Text("Nenhum resultado para esta seleção.") }
@@ -117,7 +118,7 @@ private fun DdtScreenList(
                     OutlinedCard(onClick = { select(entry) }, modifier = Modifier.fillMaxWidth()) {
                         ListItem(
                             headlineContent = { Text(entry.name) },
-                            supportingContent = if (section == DdtSection.Resets) {
+                            supportingContent = if (section != DdtSection.Tests && section != null) {
                                 { Text(entry.actions.joinToString(" • ") { it.label }.ifBlank { "Detalhes do procedimento" },
                                     maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                             } else null,
@@ -136,13 +137,13 @@ private fun DdtScreenList(
 private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     target: DdtCanTarget?, connected: Boolean, readLive: suspend (DdtCanTarget, DdtRead) -> String,
     section: DdtSection? = null,
-    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, () -> Unit) -> Unit)? = null
+    configure: (@Composable (RenaultModule, List<DdtConfigurationChange>, (Boolean) -> Unit) -> Unit)? = null,
+    moduleName: String? = null
 ) {
     val scope = rememberCoroutineScope()
     var workshopAction by remember { mutableStateOf<DdtAction?>(null) }
     var fetching by remember { mutableStateOf(false) }
     var showCustomization by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf<List<DdtConfigurationChange>?>(null) }
     var technical by remember { mutableStateOf(false) }
     val module = workspace.module
     val customization = remember(screen, workspace) {
@@ -162,15 +163,19 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
     val captures = remember { mutableStateMapOf<DdtRead, String>() }
     val liveCaptures = remember(target, connected) { mutableStateMapOf<DdtRead, String>() }
     if (showCustomization && customization.isNotEmpty()) {
-        DdtCustomizationDialog(customization, module?.configurations.orEmpty(),
-            currentCode = { field ->
-                liveCaptures[field.read]?.let { raw ->
-                    runCatching { field.rawValue(field.currentPayload(raw)).toString() }.getOrNull()
-                }
-            }, configure = if (connected && configure != null && module != null) {
-                { changes -> draft = changes }
+        val read: (suspend (DdtRead) -> String)? = if (connected && target != null) {
+            { request -> readLive(target, request) }
+        } else null
+        val readOnly = (screen.displays.map { ReadOnlyParameter(it.name,
+            explainDdtItem(it.name, DdtItemRole.Parameter).translation ?: it.name, workspace.read(it.request)) } +
+            screen.inputs.filter { input ->
+                customization.none { request -> request.name == input.request && request.fields.any { it.name == input.name } }
+            }.map { ReadOnlyParameter(it.name, it.name, null) })
+        DdtCustomizationDialog(customization, editable, moduleName ?: screen.name, screen.name,
+            workspace.reader, readOnly, readLive = read,
+            review = if (connected && configure != null && module != null) {
+                { changes, done -> configure(module, changes, done) }
             } else null) {
-            draft = null
             showCustomization = false
         }
     }
@@ -235,13 +240,6 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
             } finally {
                 readingScreen = false
             }
-        }
-    }
-    val review = draft
-    if (review != null && configure != null && module != null) {
-        configure(module, review) {
-            draft = null
-            refresh(review.map { it.field.read }.distinct())
         }
     }
     val resolver = LocalContext.current.contentResolver
@@ -315,7 +313,7 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
                 if (readingStatus.isNotBlank()) Text(readingStatus)
             }
         }
-        if (section == DdtSection.Resets) {
+        if (section != DdtSection.Tests && section != null) {
             item { Text("Selecione uma ação para simular o procedimento.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -356,45 +354,9 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
         }
         if (hasSettings && (!chooseView || showSettings)) {
             item { Text("Configurações", style = MaterialTheme.typography.titleMedium) }
-            items(editable, key = { "configuration:${it.field}" }) { field ->
-                val raw = liveCaptures[field.read]
-                val stored = raw?.let { runCatching { field.currentPayload(it) }.getOrNull() }
-                val code = stored?.let { field.rawValue(it).toString() }
-                val toggle = field.toggle
-                val status = when {
-                    code == null -> "Valor ainda não lido"
-                    code == toggle?.on?.toString() -> "Ligado"
-                    code == toggle?.off?.toString() -> "Desligado"
-                    else -> field.options.firstOrNull { it.code.toString() == code }?.label
-                        ?: responses[field.read.name]?.get(field.field)?.let { "${it.value} ${it.unit}".trim() }
-                        ?: "Valor lido"
-                }
-                val enabled = connected && configure != null && !readingScreen && !fetching && !dumpBusy
-                LoggerCard(Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text(field.label) }, supportingContent = { Text(status) },
-                        trailingContent = {
-                            if (toggle != null && code in setOf(toggle.on.toString(), toggle.off.toString())) {
-                                Switch(checked = code == toggle.on.toString(), enabled = enabled,
-                                    modifier = Modifier.semantics { contentDescription = field.label },
-                                    onCheckedChange = { on ->
-                                        draft = listOf(DdtConfigurationChange(field,
-                                            (if (on) toggle.on else toggle.off).toString()))
-                                    })
-                            } else if (toggle != null) {
-                                TextButton(enabled = enabled, onClick = { refresh(listOf(field.read)) }) { Text("Ler") }
-                            } else {
-                                TextButton(enabled = enabled, onClick = {
-                                    draft = listOf(DdtConfigurationChange(field, ""))
-                                }) { Text("Editar") }
-                            }
-                        }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer))
-                }
-            }
-            if (customization.isNotEmpty()) item {
+            item {
                 Button(enabled = !readingScreen && !fetching && !dumpBusy, onClick = { showCustomization = true },
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(if (editable.isEmpty()) "Prévia de configurações" else "Personalizar vários campos")
-                }
+                    modifier = Modifier.fillMaxWidth()) { Text("Personalizar parâmetros") }
             }
         }
         if (section == null && connected && target != null && readActions.isNotEmpty()) {
@@ -441,7 +403,7 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
             }
         }
         if ((technical || section != null) && screen.actions.isNotEmpty()) {
-            item { Text(if (section == DdtSection.Resets) "Ações do procedimento" else "Botões da definição", style = MaterialTheme.typography.titleMedium) }
+            item { Text(if (section != DdtSection.Tests && section != null) "Ações do procedimento" else "Botões da definição", style = MaterialTheme.typography.titleMedium) }
             items(screen.actions) { action ->
                 val canReview = workspace.eligible(action)
                 val details: @Composable () -> Unit = {
@@ -485,7 +447,10 @@ private fun DdtScreenContent(screen: DdtScreen, workspace: DdtWorkspace,
         }
     }
     workshopAction?.let { action ->
-        WorkshopSimulationDialog(action, workspace.reader, { workshopAction = null })
+        WorkshopSimulationDialog(action, workspace.reader, { workshopAction = null },
+            readLive = if (connected && target != null && module != null) {
+                { request -> readLive(target, request) }
+            } else null)
     }
     val request = pending.firstOrNull() ?: return
     fun applyResponse(input: String) {

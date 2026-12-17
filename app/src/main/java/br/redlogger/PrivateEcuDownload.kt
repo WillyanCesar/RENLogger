@@ -70,7 +70,7 @@ internal suspend fun downloadEcuCatalog(password: String, output: OutputStream) 
     } finally { connection.disconnect() }
 }
 
-internal fun driveConfirmationUrl(page: String): String? {
+internal fun driveConfirmationUrl(page: String, expectedId: String = "1er_WNt8Yhc6NXd2WoNvERyv3Jpyo7QJF"): String? {
     val form = Regex("<form\\b[^>]*action=['\"]https://drive\\.usercontent\\.google\\.com/download['\"][^>]*>(.*?)</form>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(page) ?: return null
     val attributes = Regex("([a-z]+)\\s*=\\s*(['\"])(.*?)\\2", RegexOption.IGNORE_CASE)
@@ -81,7 +81,7 @@ internal fun driveConfirmationUrl(page: String): String? {
         if (!attrs["type"].equals("hidden", true) || name !in setOf("id", "export", "confirm", "uuid", "at")) null
         else name to value.replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"")
     }.toMap()
-    if (fields["id"] != "1er_WNt8Yhc6NXd2WoNvERyv3Jpyo7QJF" || fields["confirm"].isNullOrBlank()) return null
+    if (fields["id"] != expectedId || fields["confirm"].isNullOrBlank()) return null
     return "https://drive.usercontent.google.com/download?" + fields.entries.joinToString("&") {
         "${it.key}=${URLEncoder.encode(it.value, Charsets.UTF_8.name())}"
     }

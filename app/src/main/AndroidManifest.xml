@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
-    <application android:name=".LoggerApplication" android:label="REN LOGGER" android:icon="@drawable/red_logger_mark" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:name=".LoggerApplication" android:label="RENLogger" android:icon="@drawable/red_logger_mark" android:theme="@android:style/Theme.Material.NoActionBar">
         <provider android:name=".RenUpdateFileProvider" android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>

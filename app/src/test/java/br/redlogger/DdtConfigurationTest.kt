@@ -35,12 +35,12 @@ class DdtConfigurationTest {
         val config = module.configurations.single()
         var live = "0B"
         val calls = mutableListOf<String>()
-        val result = executeDdtConfiguration(module, identity, config, "27", read = { _, read ->
+        val result = executeDdtChanges(module, identity, listOf(DdtConfigurationChange(config, "27")), read = { _, read ->
             calls += read.requestHex
             if (read.requestHex == "2180") signature else "620101$live"
-        }, audit = {}, write = { value -> calls += "2E0101$value"; live = value })
+        }, audit = {}, saveOriginal = { calls += "backup $it" }, write = { value -> calls += "2E0101$value"; live = value })
         assertEquals(DdtConfigurationResult("0B", "1B", true), result)
-        assertEquals(listOf("2180", "220101", "2E01011B", "220101"), calls)
+        assertEquals(listOf("2180", "220101", "backup 6201010B", "2E01011B", "220101"), calls)
     }
 
     @Test fun leavesMismatchUnconfirmedAndNeverResendsTheWrite() {

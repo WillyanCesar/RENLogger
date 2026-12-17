@@ -30,6 +30,7 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
     var reading by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var showConfiguration by remember { mutableStateOf(false) }
+    var showRestore by remember { mutableStateOf(false) }
     var showActuatorTest by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var clearStatus by remember { mutableStateOf("") }
@@ -153,7 +154,8 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                 val canConfigure = uniqueMatch && state.renaultCompatible &&
                     state.status.startsWith("Monitorando") && !state.recording && !reading && !clearing
                 if (ecu.configurations.isNotEmpty()) {
-                    OutlinedButton(enabled = canConfigure, onClick = { showConfiguration = true }) { Text("Configurações DDT") }
+                    OutlinedButton(enabled = canConfigure, onClick = { showConfiguration = true }) { Text("Personalizar parâmetros") }
+                    TextButton(enabled = canConfigure, onClick = { showRestore = true }) { Text("Restaurar backup DDT") }
                 }
                 if (ecu.displayTests.isNotEmpty()) {
                     OutlinedButton(enabled = canConfigure, onClick = { showActuatorTest = true }) { Text("Testar tela multimídia") }
@@ -162,12 +164,23 @@ internal fun ModuleDiagnostics(entry: CatalogModule, target: DdtCanTarget, archi
                     DdtDisplayTestDialog(ecu, canConfigure, model, ::saveHistory) { showActuatorTest = false }
                 }
                 if (showConfiguration && ecu.configurations.isNotEmpty()) {
+                    val requests = remember(ecu) {
+                        ecu.configurations.mapNotNull(DdtConfiguration::writeRequest).distinct()
+                            .mapNotNull(ecu.reader::customization)
+                    }
+                    DdtCustomizationDialog(requests, ecu.configurations, ecu.module.name, reader = ecu.reader,
+                        readLive = if (canConfigure) { request -> model.readDdt(ecu.target, request) } else null,
+                        review = { changes, done ->
+                            DdtConfigurationBatchDialog(ecu, changes, canConfigure, model, ::saveHistory, done)
+                        }) { showConfiguration = false }
+                }
+                if (showRestore && ecu.configurations.isNotEmpty()) {
                     val backupIdentity = state.scans.singleOrNull {
                         it.target.target == target && it.matches.singleOrNull() == entry
                     }?.identity?.let {
                         ModuleBackupIdentity(vehicle.id, entry.filename, checkNotNull(ecu.definitionSha256), target, it)
                     }
-                    DdtConfigurationDialog(ecu, canConfigure, model, backupIdentity, ::saveHistory) { showConfiguration = false }
+                    DdtConfigurationDialog(ecu, canConfigure, model, backupIdentity, ::saveHistory) { showRestore = false }
                 }
                 if (page == 1 && ecu.canClearFaults) {
                     OutlinedButton(enabled = canClear, onClick = { confirmClear = true }) { Text("Limpar DTCs do módulo") }

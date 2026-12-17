@@ -36,8 +36,36 @@ class RenaultScanTest {
         assertEquals(identity, parseRenaultR2((listOf("01A") + chunks).joinToString("\r")))
         assertNull(parseRenaultR2("NO DATA"))
         assertNull(parseRenaultR2("7F 21 12"))
-        assertNull(parseRenaultR2(sample.dropLast(3)))
+        assertNull(parseRenaultR2(sample.split(' ').take(14).joinToString(" ")))
         assertNull(parseRenaultR2(sample.replaceFirst("61 80", "61 81")))
+    }
+
+    @Test fun identifiesCompactR2Record() {
+        val frame = "61 80 04 43 41 50 20 31 32 33 34 30 30 30 31"
+        assertEquals(RenaultIdentity(4, "CAP", "31323334", "30303031"), parseRenaultR2(frame))
+    }
+
+    @Test fun opensAndClosesUdsSessionWhenDefaultSessionDoesNotIdentify() = runBlocking {
+        val identity = RenaultIdentity(4, "CAP", "1234", "0001")
+        val module = CatalogModule("ecu.json", "ECU", "Injection", "CAN", "7A", identities = setOf(identity))
+        val target = EcuScanTarget(injectionCanTarget, listOf(module))
+        var extended = false
+        val commands = mutableListOf<String>()
+        val result = scanEcuWithSessions(target) { _, request ->
+            commands += request.requestHex
+            when (request.requestHex) {
+                "1003" -> "5003".also { extended = true }
+                "1001" -> "5001".also { extended = false }
+                "22F1A0" -> if (extended) "62F1A004" else throw DdtNoResponse()
+                "22F18A" -> "62F18A43415020FF"
+                "22F194" -> "62F19431323334"
+                "22F195" -> "62F19530303031"
+                else -> throw DdtNoResponse()
+            }
+        }
+        assertEquals(listOf(module), result.matches)
+        assertEquals("1001", commands.last())
+        assertFalse(extended)
     }
 
     @Test fun preservesAmbiguityAndRejectsDifferentVersionsAndAddresses() {

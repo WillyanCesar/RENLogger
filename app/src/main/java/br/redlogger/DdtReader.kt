@@ -29,6 +29,11 @@ internal class DdtReader(private val root: JsonObject) {
         }.groupBy({ it.first }, { it.second })
     }
 
+    fun workshopRequiresAuthentication(name: String): Boolean {
+        val command = procedureRequests[name]?.singleOrNull()?.string("sentbytes").orEmpty()
+        return parseHex(command)?.firstOrNull() in setOf(0x27, 0x29)
+    }
+
     fun workshopFields(name: String): List<String> {
         val request = requireNotNull(procedureRequests[name]?.singleOrNull()) { "Requisição ausente ou ambígua ($name)" }
         require(parseHex(request.string("sentbytes").orEmpty()) != null) { "Requisição inválida ($name)" }

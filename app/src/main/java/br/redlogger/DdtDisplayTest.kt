@@ -46,7 +46,7 @@ internal suspend fun runDdtDisplayTest(
     hold: suspend (Long) -> Unit = { delay(it) }
 ) {
     require(test in ecu.displayTests) { "Teste de tela incompatível com esta definição DDT" }
-    val identity = scanEcu(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
+    val identity = scanEcuWithSessions(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
     check(identity.identity == expected && identity.matches.singleOrNull() == ecu.module) {
         "A identidade atual da ECU não corresponde ao módulo confirmado"
     }

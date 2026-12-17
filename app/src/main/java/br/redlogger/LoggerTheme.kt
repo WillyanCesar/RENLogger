@@ -12,21 +12,28 @@ import androidx.compose.ui.unit.dp
 internal enum class ThemeMode(val label: String) { Dark("Escuro"), Light("Claro"), System("Android") }
 
 private val dark = darkColorScheme(
-    background = Color(0xFF080D16), surface = Color(0xFF111827),
-    surfaceContainer = Color(0xFF162132), surfaceContainerHigh = Color(0xFF1E293B),
-    outlineVariant = Color(0xFF2D3A4F), primary = Color(0xFF60A5FA),
-    primaryContainer = Color(0xFF183964), onPrimaryContainer = Color(0xFFDCEBFF),
-    secondary = Color(0xFF06B6D4), onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9), onSurfaceVariant = Color(0xFF94A3B8),
-    error = Color(0xFFEF4444), tertiary = Color(0xFF22C55E)
+    background = Color(0xFF101113), surface = Color(0xFF18191C),
+    surfaceContainerLow = Color(0xFF17181B), surfaceContainer = Color(0xFF202124),
+    surfaceContainerHigh = Color(0xFF292A2E), surfaceContainerHighest = Color(0xFF35363A),
+    outline = Color(0xFF88898D), outlineVariant = Color(0xFF45464A),
+    primary = Color(0xFFFFC900), onPrimary = Color(0xFF1C1700),
+    primaryContainer = Color(0xFF483800), onPrimaryContainer = Color(0xFFFFE180),
+    secondary = Color(0xFFE2C16D), onSecondary = Color(0xFF211900),
+    secondaryContainer = Color(0xFF3B321E), onSecondaryContainer = Color(0xFFFFE1A0),
+    onBackground = Color(0xFFF6F6F7), onSurface = Color(0xFFF6F6F7),
+    onSurfaceVariant = Color(0xFFB7B7BB), surfaceTint = Color(0xFFFFC900),
+    error = Color(0xFFFF9B95), tertiary = Color(0xFF76D996)
 )
 private val light = lightColorScheme(
-    background = Color(0xFFF1F5F9), surface = Color.White, surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFE2E8F0), outlineVariant = Color(0xFFCBD5E1),
-    primary = Color(0xFF2563EB), primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF173A79), secondary = Color(0xFF08758F),
-    onBackground = Color(0xFF0F172A), onSurface = Color(0xFF0F172A),
-    onSurfaceVariant = Color(0xFF475569), error = Color(0xFFDC2626), tertiary = Color(0xFF15803D)
+    background = Color(0xFFF6F5F2), surface = Color.White, surfaceContainer = Color(0xFFFFFEFC),
+    surfaceContainerHigh = Color(0xFFF1EEE8), outline = Color(0xFF76736B), outlineVariant = Color(0xFFD1CEC5),
+    primary = Color(0xFF705500), onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFD84D), onPrimaryContainer = Color(0xFF231B00),
+    secondary = Color(0xFF685A38), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF3E3B2), onSecondaryContainer = Color(0xFF28200D),
+    onBackground = Color(0xFF1A1B1E), onSurface = Color(0xFF1A1B1E),
+    onSurfaceVariant = Color(0xFF514F49), surfaceTint = Color(0xFF705500),
+    error = Color(0xFFB3261E), tertiary = Color(0xFF1B713C)
 )
 
 internal object LoggerSpace {

@@ -23,6 +23,13 @@ class ModuleBackupTest {
         }
     }
 
+    @Test fun detectsAlteredBackupResponse() {
+        val encoded = base.encode()
+        assertThrows(IllegalArgumentException::class.java) {
+            parseModuleBackup(encoded.replace("6224490190", "62244901F4"))
+        }
+    }
+
     @Test fun comparesDecodedValuesAndRejectsOtherVehicles() {
         val reader = DdtReader(Json.parseToJsonElement(definition).jsonObject)
         val changed = base.copy(responses = mapOf("222449" to "62244901F4"))

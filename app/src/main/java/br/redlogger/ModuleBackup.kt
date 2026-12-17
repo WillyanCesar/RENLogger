@@ -17,7 +17,8 @@ internal data class ModuleBackup(
     val identity: ModuleBackupIdentity,
     val created: Instant,
     val requested: Int,
-    val responses: Map<String, String>
+    val responses: Map<String, String>,
+    val vin: String? = null
 )
 
 internal fun definitionDigest(text: String): String =
@@ -36,9 +37,12 @@ internal fun InputStream.readBackupText(): String {
     return data.toByteArray().toString(Charsets.UTF_8)
 }
 
-internal fun ModuleBackup.encode(): String = buildJsonObject {
+internal fun validBackupVin(value: String) = value.matches(Regex("[A-HJ-NPR-Z0-9]{17}"))
+
+private fun ModuleBackup.document(version: Int) = buildJsonObject {
     put("format", "renlogger-ddt-backup")
-    put("version", 1)
+    put("version", version)
+    if (version >= 2 && vin != null) put("vin", vin)
     put("created", created.toString())
     put("requested", requested)
     put("vehicle", identity.vehicleId)
@@ -53,11 +57,17 @@ internal fun ModuleBackup.encode(): String = buildJsonObject {
         put("version", identity.ecu.version)
     })
     put("responses", JsonObject(responses.toSortedMap().mapValues { JsonPrimitive(it.value) }))
-}.toString()
+}
+
+internal fun ModuleBackup.encode(): String {
+    val document = document(2)
+    return JsonObject(document + ("integrity" to JsonPrimitive(definitionDigest(document.toString())))).toString()
+}
 
 internal fun parseModuleBackup(input: String): ModuleBackup {
     val json = Json.parseToJsonElement(input).jsonObject
-    require(json.identText("format") == "renlogger-ddt-backup" && json["version"]?.jsonPrimitive?.intOrNull == 1) {
+    val version = json["version"]?.jsonPrimitive?.intOrNull
+    require(json.identText("format") == "renlogger-ddt-backup" && version in 1..2) {
         "Formato de backup incompatível"
     }
     fun JsonObject.required(key: String) = requireNotNull(identText(key)) { "Campo ausente no backup ($key)" }
@@ -71,13 +81,20 @@ internal fun parseModuleBackup(input: String): ModuleBackup {
     val ecu = json.getValue("ecu").jsonObject
     val sha = json.required("sha256")
     require(sha.matches(Regex("[0-9A-F]{64}"))) { "Identificação da definição inválida" }
-    return ModuleBackup(
+    val backup = ModuleBackup(
         ModuleBackupIdentity(json.required("vehicle"), json.required("definition"), sha,
             DdtCanTarget(json.required("tx"), json.required("rx")),
             RenaultIdentity(ecu.getValue("diagnostic").jsonPrimitive.int, ecu.required("supplier"),
                 ecu.required("software"), ecu.required("version"))),
-        Instant.parse(json.required("created")), requested, responses
+        Instant.parse(json.required("created")), requested, responses, json.identText("vin")
     )
+    if (version == 2) {
+        require(backup.vin == null || validBackupVin(backup.vin)) { "VIN inválido no backup" }
+        require(json.identText("integrity") == definitionDigest(backup.document(2).toString())) {
+            "A verificação de integridade do backup falhou"
+        }
+    }
+    return backup
 }
 
 internal data class BackupReadingChange(val label: String, val before: String?, val after: String?)
@@ -106,5 +123,36 @@ internal fun reviewBackups(reader: DdtReader, base: ModuleBackup, next: ModuleBa
             }
         }.distinct()
         changes.ifEmpty { listOf(BackupReadingChange("$command · Resposta bruta", before, after)) }
+    }
+}
+
+internal class AutomaticModuleBackups(private val directory: java.io.File) {
+    private fun moduleKey(vehicleId: String, definition: String, digest: String) =
+        definitionDigest(JsonArray(listOf(vehicleId, definition, digest).map(::JsonPrimitive)).toString())
+
+    fun save(backup: ModuleBackup) {
+        val identity = backup.identity
+        val folder = directory.resolve(moduleKey(identity.vehicleId, identity.definition, identity.sha256))
+        check(folder.isDirectory || folder.mkdirs()) { "Não foi possível criar a pasta de backups" }
+        val filename = "${backup.created.toEpochMilli()}-${java.util.UUID.randomUUID()}.json"
+        val destination = android.util.AtomicFile(folder.resolve(filename))
+        val output = destination.startWrite()
+        try {
+            output.write(backup.encode().toByteArray(Charsets.UTF_8))
+            destination.finishWrite(output)
+        } catch (failure: Exception) {
+            destination.failWrite(output)
+            throw failure
+        }
+    }
+
+    fun latest(vehicleId: String, definition: String, digest: String): ModuleBackup? {
+        val folder = directory.resolve(moduleKey(vehicleId, definition, digest))
+        val file = folder.listFiles()?.filter { it.isFile && it.extension == "json" }
+            ?.maxByOrNull { it.name } ?: return null
+        return parseModuleBackup(file.inputStream().use { it.readBackupText() }).also {
+            require(it.identity.vehicleId == vehicleId && it.identity.definition == definition &&
+                it.identity.sha256 == digest) { "O backup automático pertence a outro módulo" }
+        }
     }
 }

@@ -11,18 +11,23 @@ internal data class RenaultIdentity(
 )
 
 internal val injectionCanTarget = DdtCanTarget("7E0", "7E8")
-internal val renaultR2Read = DdtRead("Identificação Renault R2", "2180", listOf(0x61, 0x80), 26, JsonObject(emptyMap()))
+internal val renaultR2Read = DdtRead("Identificação Renault R2", "2180", listOf(0x61, 0x80), 15, JsonObject(emptyMap()))
 
 internal fun parseRenaultR2(response: String): RenaultIdentity? {
     val frame = payload(response, renaultR2Read.prefix) ?: return null
     val bytes = renaultR2Read.prefix + frame
-    if (bytes.size < renaultR2Read.minimum) return null
-    val supplierBytes = bytes.subList(8, 12)
+    val compact = bytes.size < 20
+    if (bytes.size < 15) return null
+    val diagnostic = if (compact) 2 else 7
+    val supplierStart = diagnostic + 1
+    val supplierBytes = bytes.subList(supplierStart, supplierStart + 4)
     if (supplierBytes.any { it != 0 && it !in 32..126 }) return null
     val supplier = supplierBytes.map(Int::toChar).joinToString("").trim(' ', '\u0000')
     if (supplier.isEmpty() || '\u0000' in supplier) return null
-    fun hexadecimal(start: Int) = bytes.subList(start, start + 2).joinToString("") { hex(it) }
-    return RenaultIdentity(bytes[7], supplier.uppercase(Locale.ROOT), hexadecimal(16), hexadecimal(18))
+    fun hexadecimal(start: Int, end: Int) = bytes.subList(start, end).joinToString("") { hex(it) }
+    return RenaultIdentity(bytes[diagnostic], supplier.uppercase(Locale.ROOT),
+        if (compact) hexadecimal(7, 11) else hexadecimal(16, 18),
+        if (compact) hexadecimal(11, 15) else hexadecimal(18, 20))
 }
 
 internal data class EcuScanTarget(val target: DdtCanTarget, val modules: List<CatalogModule>)
@@ -37,8 +42,50 @@ private fun identificationRead(did: Int) = DdtRead(
     "Identificação UDS", "22F1${hex(did)}", listOf(0x62, 0xF1, did), 4, JsonObject(emptyMap())
 )
 
+internal val scanSessionCommands = setOf("1003", "1001", "10C0", "1081")
+
+internal suspend fun scanEcuWithSessions(
+    target: EcuScanTarget,
+    read: suspend (DdtCanTarget, DdtRead) -> String
+): EcuScanResult {
+    val initial = scanEcu(target, read = read)
+    if (initial.matches.isNotEmpty()) return initial
+
+    suspend fun sessionCommand(command: String): Boolean {
+        val mode = command.takeLast(2).toInt(16)
+        val request = DdtRead("Sessão de identificação", command, listOf(0x50, mode), 2, JsonObject(emptyMap()))
+        return try {
+            read(target.target, request)
+            true
+        } catch (_: DdtNoResponse) {
+            false
+        } catch (_: DdtResponseMismatch) {
+            false
+        }
+    }
+
+    var best = initial
+    for ((open, close) in listOf("1003" to "1001", "10C0" to "1081")) {
+        if (!sessionCommand(open)) continue
+        var transportLost = false
+        val result = try {
+            scanEcu(target, udsOnly = open == "1003", legacyOnly = open == "10C0", read = read)
+        } catch (failure: Exception) {
+            transportLost = failure is kotlinx.coroutines.CancellationException || isElmConnectionFailure(failure)
+            throw failure
+        } finally {
+            if (!transportLost) sessionCommand(close)
+        }
+        if (result.matches.isNotEmpty()) return result
+        if (best.identity == null && result.identity != null) best = result
+    }
+    return best
+}
+
 internal suspend fun scanEcu(
     target: EcuScanTarget,
+    udsOnly: Boolean = false,
+    legacyOnly: Boolean = false,
     read: suspend (DdtCanTarget, DdtRead) -> String
 ): EcuScanResult {
     var incompatibleReply = false
@@ -59,14 +106,14 @@ internal suspend fun scanEcu(
         }
         return EcuScanResult(target, message, identity, matches)
     }
-    val legacy = readIdentification(renaultR2Read)
+    val legacy = if (udsOnly) null else readIdentification(renaultR2Read)
     val legacyResult = legacy?.let(::parseRenaultR2)?.let(::finish)
     if (legacyResult != null && (legacyResult.matches.isNotEmpty() || target.modules.isEmpty())) return legacyResult
     suspend fun uds(did: Int): List<Int>? {
         val request = identificationRead(did)
         return readIdentification(request)?.let { payload(it, request.prefix) }?.takeIf(List<Int>::isNotEmpty)
     }
-    val diag = uds(0xA0)
+    val diag = if (legacyOnly) null else uds(0xA0)
     if (diag == null) {
         return legacyResult ?: EcuScanResult(target,
             if (legacy != null || incompatibleReply) "Identificação inconclusiva" else "Sem resposta")

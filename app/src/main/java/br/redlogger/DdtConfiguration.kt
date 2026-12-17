@@ -181,22 +181,24 @@ internal data class DdtConfigurationResult(val before: String, val after: String
 internal suspend fun executeDdtConfiguration(ecu: RenaultModule, expected: RenaultIdentity, config: DdtConfiguration,
     input: String, read: suspend (DdtCanTarget, DdtRead) -> String, audit: (String) -> Unit,
     write: suspend (String) -> Unit): DdtConfigurationResult =
-    executeDdtChanges(ecu, expected, listOf(DdtConfigurationChange(config, input)), read, audit, write)
+    executeDdtChanges(ecu, expected, listOf(DdtConfigurationChange(config, input)), read, audit, write = write)
 
 internal suspend fun executeDdtChanges(ecu: RenaultModule, expected: RenaultIdentity,
     changes: List<DdtConfigurationChange>, read: suspend (DdtCanTarget, DdtRead) -> String, audit: (String) -> Unit,
-    write: suspend (String) -> Unit): DdtConfigurationResult {
+    saveOriginal: suspend (String) -> Unit = {}, write: suspend (String) -> Unit): DdtConfigurationResult {
     val config = validateDdtChanges(changes)
     require(changes.all { it.field in ecu.configurations }) { "Campo de configuração incompatível" }
-    val identity = scanEcu(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
+    val identity = scanEcuWithSessions(EcuScanTarget(ecu.target, listOf(ecu.module)), read)
     check(identity.identity == expected && identity.matches.singleOrNull() == ecu.module) {
         "A identificação atual da ECU não corresponde ao módulo confirmado"
     }
-    val before = config.currentPayload(read(ecu.target, config.read))
+    val original = read(ecu.target, config.read)
+    val before = config.currentPayload(original)
     val desired = changes.fold(before) { current, change -> change.field.withValue(current, change.input) }
     val labels = changes.joinToString(", ") { it.field.label }
     audit("$labels · registro anterior 0x$before · registro solicitado 0x$desired")
     if (before == desired) return DdtConfigurationResult(before, before, false)
+    saveOriginal(original)
     write(desired)
     audit("$labels · ECU confirmou a escrita · verificando por leitura")
     val after = config.currentPayload(read(ecu.target, config.read))

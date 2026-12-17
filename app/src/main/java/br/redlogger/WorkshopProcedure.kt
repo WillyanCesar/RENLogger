@@ -4,7 +4,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class WorkshopStep(val name: String, val delayMs: Long?)
-internal data class WorkshopPlan(val steps: List<WorkshopStep>, val fields: List<String>)
+internal data class WorkshopPlan(
+    val steps: List<WorkshopStep>,
+    val fields: List<String>,
+    val readOnly: List<DdtRead>?,
+    val authentication: Boolean
+)
 internal enum class WorkshopScenario(val label: String) {
     Success("Resposta positiva"), Rejection("Resposta negativa"), Timeout("Tempo limite")
 }
@@ -15,7 +20,11 @@ internal fun DdtReader.planWorkshop(steps: List<WorkshopStep>): WorkshopPlan {
     require(steps.all { it.name.isNotBlank() && it.delayMs != null && it.delayMs in 0..30_000 }) {
         "Nome de requisição ou intervalo inválido"
     }
-    return WorkshopPlan(steps, steps.flatMap { workshopFields(it.name) }.distinct())
+    val fields = steps.flatMap { workshopFields(it.name) }.distinct()
+    val readsByName = reads.groupBy(DdtRead::name)
+    val reads = steps.mapNotNull { readsByName[it.name]?.singleOrNull() }
+    return WorkshopPlan(steps, fields, reads.takeIf { it.size == steps.size && fields.isEmpty() },
+        steps.any { workshopRequiresAuthentication(it.name) })
 }
 
 internal suspend fun simulateWorkshop(plan: WorkshopPlan, scenario: WorkshopScenario,

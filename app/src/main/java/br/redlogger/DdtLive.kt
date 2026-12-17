@@ -29,7 +29,9 @@ internal suspend fun readDdtResponse(link: ElmLink, target: DdtCanTarget, reques
     defaultAddressConfigured: Boolean = false, retryNoData: Boolean = false,
     restore: ElmProtocol = ElmProtocol.CAN_11_500): String {
     val detailPrefix = faultDetailPrefix(request.requestHex)
-    require(faultRead(request.requestHex) == request ||
+    val identificationSession = request.requestHex in scanSessionCommands &&
+        request.prefix == listOf(0x50, request.requestHex.takeLast(2).toInt(16))
+    require(identificationSession || faultRead(request.requestHex) == request ||
         (detailPrefix != null && detailPrefix == request.prefix) ||
         request.requestHex.matches(Regex("(21[0-9A-F]{2}|22[0-9A-F]{4})"))) {
         "A requisição não pertence ao conjunto de leituras DDT"

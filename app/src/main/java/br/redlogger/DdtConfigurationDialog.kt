@@ -33,6 +33,7 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
     var backup by remember { mutableStateOf<ModuleBackup?>(null) }
     var restorables by remember { mutableStateOf<List<DdtRestoreValue>>(emptyList()) }
     var restoreMenu by remember { mutableStateOf(false) }
+    var batchRestore by remember { mutableStateOf(false) }
     var restoreSource by remember { mutableStateOf<ModuleBackup?>(null) }
     val resolver = LocalContext.current.contentResolver
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -60,6 +61,11 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
             }
         }
     }
+    val batch = remember(field, restorables) {
+        restorables.filter { it.field.read == field.read && it.field.writeRequest == field.writeRequest }
+            .map { DdtConfigurationChange(it.field, it.input) }
+            .takeIf { it.size > 1 && runCatching { validateDdtChanges(it) }.isSuccess }.orEmpty()
+    }
     val encoded = remember(field, input) { runCatching { field.payload(input) }.getOrNull() }
     val choice = field.options.firstOrNull { it.code.toString() == input }
     val toggle = field.toggle
@@ -73,6 +79,33 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
                 if (!contextual) OutlinedButton(enabled = identity != null && !busy, onClick = {
                     openBackup.launch(arrayOf("application/json", "application/octet-stream", "text/*"))
                 }) { Text("Abrir backup DDT") }
+                if (!contextual && identity != null) TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    error = ""
+                    status = ""
+                    backup = null
+                    restorables = emptyList()
+                    if (restoreSource != null) input = ""
+                    restoreSource = null
+                    scope.launch {
+                        try {
+                            val saved = model.lastAutomaticBackup(identity.vehicleId, identity.definition, identity.sha256)
+                            if (saved == null) {
+                                status = "Nenhum backup automático neste módulo."
+                            } else {
+                                restorables = ddtRestoreValues(saved, identity, ecu.configurations)
+                                backup = saved
+                                status = "${restorables.size} campos restauráveis no backup automático."
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Falha ao abrir backup automático"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("Usar último backup automático") }
                 if (restorables.isNotEmpty() && backup?.identity == identity) Box {
                     TextButton(enabled = !busy, onClick = { restoreMenu = true }) { Text("Escolher valor do backup") }
                     DropdownMenu(expanded = restoreMenu, onDismissRequest = { restoreMenu = false }) {
@@ -86,6 +119,11 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
                                 error = ""
                             })
                         }
+                    }
+                }
+                if (ready && backup?.identity == identity && batch.isNotEmpty()) {
+                    TextButton(enabled = !busy, onClick = { batchRestore = true }) {
+                        Text("Revisar restauração de ${batch.size} campos deste registro")
                     }
                 }
                 restoreSource?.let { Text("Valor do backup · ${it.created}") }
@@ -172,6 +210,44 @@ internal fun DdtConfigurationDialog(ecu: RenaultModule, ready: Boolean, model: L
         confirmButton = { TextButton(enabled = canApply, onClick = { confirm = true }) {
             Text(if (restoreSource == null) "Revisar gravação" else "Revisar restauração")
         } })
+    if (batchRestore) AlertDialog(onDismissRequest = { batchRestore = false },
+        title = { Text("Restaurar campos do mesmo registro?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                batch.forEach { change ->
+                    Text("${change.field.label} · ${ddtConfigurationValueLabel(change.field, change.input)}")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = { batchRestore = false }) { Text("Cancelar") } },
+        confirmButton = {
+            TextButton(enabled = ready && !busy && batch.isNotEmpty() && backup?.identity == identity, onClick = {
+                val saved = backup ?: return@TextButton
+                batchRestore = false
+                busy = true
+                error = ""
+                status = ""
+                scope.launch {
+                    try {
+                        val result = model.configureDdtChanges(ecu, batch, audit, saved)
+                        before = ""
+                        currentCode = field.rawValue(result.after).toString()
+                        input = ""
+                        restoreSource = null
+                        status = if (result.changed) "Registro restaurado e confirmado por leitura."
+                            else "O registro já contém os valores do backup."
+                        audit(status)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "Falha na restauração do registro"
+                        audit(error)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Restaurar registro") }
+        })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("Gravar ${field.label.lowercase()}?") },
         text = { Text("O valor solicitado é $display em ${ecu.module.name}. O app vai registrar o valor anterior e conferir a configuração após gravar.") },
@@ -217,14 +293,14 @@ private fun ddtConfigurationValueLabel(field: DdtConfiguration, input: String): 
 
 @Composable
 internal fun DdtConfigurationBatchDialog(ecu: RenaultModule, changes: List<DdtConfigurationChange>,
-    ready: Boolean, model: LoggerModel, audit: (String) -> Unit, close: () -> Unit) {
+    ready: Boolean, model: LoggerModel, audit: (String) -> Unit, close: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember(changes) { mutableStateOf(false) }
     var status by remember(changes) { mutableStateOf("") }
     var error by remember(changes) { mutableStateOf("") }
     val labels = changes.joinToString(", ") { it.field.label }
     LoggerDialog(if (status.isBlank()) "Revisar gravação" else "Gravação confirmada",
-        ecu.module.name, "Configurações", { if (!busy) close() }, if (ready) "Conectado" else "Offline") {
+        ecu.module.name, "Configurações", { if (!busy) close(status.isNotBlank()) }, if (ready) "Conectado" else "Offline") {
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                 Text(if (status.isBlank()) "Alterações solicitadas" else "Valores verificados",
@@ -255,7 +331,7 @@ internal fun DdtConfigurationBatchDialog(ecu: RenaultModule, changes: List<DdtCo
                     }
                 }) { Text("Confirmar gravação") }
             }
-                FilledTonalButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = close) {
+                FilledTonalButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { close(status.isNotBlank()) }) {
                     Text("Voltar às configurações")
                 }
             }

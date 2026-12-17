@@ -31,7 +31,7 @@ internal fun LoggerStartup() {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(LoggerSpace.medium)) {
             Image(painterResource(R.drawable.red_logger_mark), null, Modifier.size(86.dp))
-            Text("REN LOGGER", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("RENLogger", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Text("Carregando dados locais", color = MaterialTheme.colorScheme.onSurfaceVariant)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
