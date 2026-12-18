@@ -8,7 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application android:name=".LoggerApplication" android:label="RENLogger" android:icon="@drawable/red_logger_mark" android:theme="@android:style/Theme.Material.NoActionBar">
+        <service android:name=".DriveJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <provider android:name=".RenUpdateFileProvider" android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>

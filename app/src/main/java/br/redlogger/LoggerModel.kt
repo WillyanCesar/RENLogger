@@ -54,6 +54,7 @@ internal class LoggerModel(private val app: Application) {
     private var freezeRequested = false
     private data class DdtJob<T>(val execute: suspend (ElmLink, () -> Unit) -> T, val result: CompletableDeferred<T>)
     private var ddtJob: DdtJob<*>? = null
+    private val timing = RequestTiming()
     private val staging = File(app.filesDir, "sessao-em-andamento.csv")
     private var job: Job? = null
     private var connectionIdentity: Any? = null
@@ -213,6 +214,7 @@ internal class LoggerModel(private val app: Application) {
                     measured?.publishFinal()
                     measured = null
                     val wasRecording = state.value.recording
+                    if (wasRecording) timing.interrupted(attempt)
                     val detail = if (failure is TimeoutCancellationException) "Tempo limite do adaptador"
                         else failure.message ?: "Conexão interrompida"
                     mutable.update { it.copy(status = "Reconectando · tentativa $attempt de 2",
@@ -241,6 +243,7 @@ internal class LoggerModel(private val app: Application) {
                         val it = MeasuredElmLink(transport, SystemClock::elapsedRealtime) { stats ->
                             mutable.update { current -> current.copy(linkStats = stats) }
                         }
+                        it.observe = timing::sample
                         measured = it
                         connectionIdentity = Any()
                         mutable.update { current -> current.copy(status = "Inicializando scanner") }
@@ -721,6 +724,7 @@ internal class LoggerModel(private val app: Application) {
         runCatching {
             staging.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n")
             rows = 0
+            timing.start()
             recordingVehicle = vehicle
             mutable.update { it.copy(recording = true, recordingStartedAt = SystemClock.elapsedRealtime(), phase = "", message = "") }
             if (state.value.source != "Simulação") {
@@ -738,7 +742,19 @@ internal class LoggerModel(private val app: Application) {
         if (!state.value.recording) return
         marker = null
         runCatching {
-            if (rows > 0) archive.commit(staging, checkNotNull(recordingVehicle).id) else staging.delete()
+            val times = timing.finish()
+            if (rows > 0) {
+                val vehicle = checkNotNull(recordingVehicle)
+                val file = archive.commit(staging, vehicle.id)
+                val snapshot = state.value
+                val options = DriveStore(app).automatic()
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        saveSessionContext(app, file, vehicle, snapshot, times)
+                        if (options != null) DriveStore(app).enqueue(file.name, options)
+                    }.onFailure { error -> withContext(Dispatchers.Main) { report(error) } }
+                }
+            } else staging.delete()
         }.onFailure { report(it) }
         recordingVehicle = null
         mutable.update { it.copy(recording = false, markerQueued = false, recordingStartedAt = null, sessions = archive.list()) }

@@ -12,6 +12,10 @@ import android.os.IBinder
 import android.os.PowerManager
 
 class LoggerApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        DriveStore(this).schedule()
+    }
     internal val logger by lazy { LoggerModel(this) }
 }
 

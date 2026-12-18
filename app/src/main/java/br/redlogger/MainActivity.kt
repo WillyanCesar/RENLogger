@@ -341,6 +341,7 @@ class MainActivity : ComponentActivity() {
         var playback by remember { mutableStateOf<Pair<SavedSession, Long>?>(null) }
         var detailId by rememberSaveable { mutableStateOf<String?>(null) }
         val sessions = state.sessions.filter { it.vehicleId == if (legacy) null else vehicle.id }
+        val drive = rememberDrive()
         var baseline by remember(vehicle.id) { mutableStateOf<Pair<SavedSession, SessionReview>?>(null) }
         Page("Logs", "Gravações de ${vehicle.name}") {
             item {
@@ -370,12 +371,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            item { DrivePanel(drive, sessions) }
             item {
                 Text("Sessões recentes", style = MaterialTheme.typography.titleMedium)
             }
             if (sessions.isEmpty()) item { Text("Nenhuma sessão gravada.") }
             items(sessions, key = { it.id }) { session ->
-                LoggerRow(sessionDate.format(session.updatedAt), if (legacy) "Sem veículo associado" else vehicle.name) {
+                LoggerRow(sessionDate.format(session.updatedAt), (if (legacy) "Sem veículo associado" else vehicle.name) + " · " + drive.status(session.id)) {
                     detailId = session.id
                     model.review(session)
                 }
@@ -385,6 +387,7 @@ class MainActivity : ComponentActivity() {
             LoggerDialog("Detalhe da sessão", sessionDate.format(session.updatedAt), "Logs", { detailId = null }) {
                 val review = state.review.takeIf { state.reviewing == session.id }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                    item { DriveSession(drive, session) }
                     if (review == null) item {
                         if (state.reviewing == session.id) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else LoggerNotice("Sessão indisponível", state.message.ifBlank { "Abra a gravação novamente." })
@@ -449,6 +452,9 @@ class MainActivity : ComponentActivity() {
                 LoggerRow("Aparência", "Tema ${mode.label.lowercase()}", open = { showTheme = true })
                 Spacer(Modifier.height(LoggerSpace.small))
                 LoggerRow("Veículos", "Gerenciar perfis", open = vehicles)
+            }
+            item {
+                DrivePanel(rememberDrive(), emptyList())
             }
             item {
                 Text("Ferramentas", style = MaterialTheme.typography.titleMedium)
@@ -516,7 +522,7 @@ private fun Page(title: String, subtitle: String, content: androidx.compose.foun
 }
 
 @Composable
-private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(shape = RoundedCornerShape(LoggerSpace.round), color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(LoggerSpace.medium), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {

@@ -22,12 +22,12 @@ internal class SessionArchive(private val directory: File, private val legacy: F
             archiveName.matchEntire(it.name)?.groups?.get(1)?.value)
     }.sortedByDescending { it.updatedAt }
 
-    fun commit(staging: File, vehicleId: String? = null) {
+    fun commit(staging: File, vehicleId: String? = null): File {
         require(vehicleId == null || vehicleId.matches(Regex("[A-Za-z0-9_-]{1,64}"))) { "Identificador de veículo inválido" }
         val vehiclePrefix = vehicleId?.let { "$it~" }.orEmpty()
         check(directory.isDirectory || directory.mkdirs()) { "Pasta de sessões indisponível" }
-        java.nio.file.Files.move(staging.toPath(), File(directory, "sessao-$vehiclePrefix${UUID.randomUUID()}.csv").toPath(),
-            StandardCopyOption.ATOMIC_MOVE)
+        return java.nio.file.Files.move(staging.toPath(), File(directory, "sessao-$vehiclePrefix${UUID.randomUUID()}.csv").toPath(),
+            StandardCopyOption.ATOMIC_MOVE).toFile()
     }
 
     fun review(id: String): SessionReview = resolve(id).bufferedReader().use(::readSessionReview)

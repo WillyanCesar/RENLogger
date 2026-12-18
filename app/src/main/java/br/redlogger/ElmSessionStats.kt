@@ -17,6 +17,7 @@ internal class MeasuredElmLink(
     private val elapsed: () -> Long,
     private val publish: (ElmSessionStats) -> Unit
 ) : ElmLink {
+    var observe: ((String, Long, String) -> Unit)? = null
     private var stats = ElmSessionStats()
     private var lastUpdate = elapsed()
 
@@ -25,6 +26,7 @@ internal class MeasuredElmLink(
         val start = elapsed()
         var noResponse = false
         var failed = false
+        var timeout = false
         try {
             return delegate.exchange(command).also {
                 noResponse = it.isBlank() || it.trim().equals("NO DATA", true)
@@ -33,10 +35,17 @@ internal class MeasuredElmLink(
             failed = true
             throw error
         } catch (error: TimeoutCancellationException) {
+            timeout = true
             failed = true
             throw error
         } finally {
             val end = elapsed()
+            observe?.invoke(command, (end - start).coerceAtLeast(0), when {
+                timeout -> "timeout"
+                failed -> "erro"
+                noResponse -> "sem resposta"
+                else -> "ok"
+            })
             stats = ElmSessionStats(stats.requests + 1, stats.noResponse + if (noResponse) 1 else 0,
                 stats.transportErrors + if (failed) 1 else 0, stats.totalTimeMs + (end - start).coerceAtLeast(0))
             if (failed || end - lastUpdate >= 1_000) {
