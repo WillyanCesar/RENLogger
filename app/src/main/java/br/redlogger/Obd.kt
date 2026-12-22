@@ -14,7 +14,7 @@ internal data class Signal(val pid: Int, val name: String) {
 internal val signals = listOf(
     Signal(0x0C, "Rotação"), Signal(0x14, "Sonda pré"), Signal(0x15, "Sonda pós"),
     Signal(0x06, "STFT B1"), Signal(0x07, "LTFT B1"), Signal(0x05, "Arrefecimento"),
-    Signal(0x0B, "MAP"), Signal(0x0D, "Velocidade"), Signal(0x52, "Etanol")
+    Signal(0x0B, "MAP"), Signal(0x0D, "Velocidade"), Signal(0x52, "Etanol"), Signal(0x0E, "Avanço")
 )
 
 internal data class Sample(
@@ -156,7 +156,7 @@ internal class Simulator : ElmLink {
         kotlinx.coroutines.delay(40)
         return when (command) {
             "ATZ", "ATI" -> "ELM virtual"
-            "0100" -> "41000E381801"
+            "0100" -> "41000E3C1801"
             "0120" -> "412000000001"
             "0140" -> "414000004000"
             "0105" -> "410580"
@@ -165,6 +165,7 @@ internal class Simulator : ElmLink {
             "010B" -> "410B27"
             "010C" -> "410C${"%04X".format(Locale.ROOT, 3400 + (tick++ % 24) * 80)}"
             "010D" -> "410D00"
+            "010E" -> "410E98"
             "0114" -> "4114${hex(20 + tick * 71 % 141)}FF"
             "0115" -> "4115${hex(78 + tick * 7 % 25)}FF"
             "0152" -> "415280"

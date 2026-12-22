@@ -253,6 +253,7 @@ class MainActivity : ComponentActivity() {
         Page("Diagnóstico", vehicle.name) {
             item { LoggerTabs(listOf("Ao vivo", "Falhas"), tab) { tab = it } }
             if (tab == 0) {
+                if(state.engineEnabled) item { EnginePanel(state,model::chooseEngine) }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                         DashboardMetric("Rotação", latest.entries.firstOrNull { it.key.pid == 0x0C }?.value?.value,
@@ -393,6 +394,19 @@ class MainActivity : ComponentActivity() {
                         else LoggerNotice("Sessão indisponível", state.message.ifBlank { "Abra a gravação novamente." })
                     }
                     else {
+                        item {
+                            Panel("Sondas e falhas por cilindro") {
+                                Text("Exporte o ZIP e abra resumo.html. A linha do tempo completa fica em sondas_e_falhas.csv.")
+                                review.engineCounters.forEach { (key,c) ->
+                                    Text("${engineByKey.getValue(key).label} · ${c.first} → ${c.last} · novas ${if(c.count>1) c.increases else "—"} · quedas ${c.resets}")
+                                }
+                                if(review.engineCounters.isEmpty()) Text("Sem contadores válidos nesta sessão.")
+                                OutlinedButton({
+                                    pendingZip=session
+                                    exportZip.launch("RENLogger-analise-${session.updatedAt.epochSecond}.zip")
+                                }) { Text("Exportar relatório completo") }
+                            }
+                        }
                         item {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                                 DashboardMetric("Duração", review.durationMs / 1000.0, "s", Modifier.weight(1f))

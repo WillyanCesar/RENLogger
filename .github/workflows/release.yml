@@ -85,7 +85,27 @@ jobs:
           "$apksigner" sign --ks "$keystore" --ks-key-alias "$REN_KEY_ALIAS" \
             --ks-pass env:REN_KEYSTORE_PASSWORD --key-pass env:REN_KEY_PASSWORD \
             --out "$asset" app/build/outputs/apk/release/app-release-unsigned.apk
-          "$apksigner" verify "$asset"
+          "$apksigner" verify --print-certs "$asset"
+      - name: Conferir compatibilidade de assinatura com v0.8.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous="$(mktemp -d)"
+          trap 'rm -rf -- "$previous"' EXIT
+          gh release download v0.8.0 --pattern RENLogger-v0.8.0.apk --dir "$previous"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          fingerprint() {
+            "$apksigner" verify --print-certs "$1" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort
+          }
+          old="$(fingerprint "$previous/RENLogger-v0.8.0.apk")"
+          new="$(fingerprint "RENLogger-$RELEASE_TAG.apk")"
+          if [[ -z "$old" || "$old" != "$new" ]]; then
+            echo "::error::A assinatura diverge da versão v0.8.0. Publicação cancelada para preservar a atualização."
+            exit 1
+          fi
+          printf 'Certificado SHA-256 compatível com v0.8.0: %s\n' "$new"
       - name: Publicar versão
         env:
           GH_TOKEN: ${{ github.token }}

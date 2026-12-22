@@ -21,7 +21,7 @@ internal class PlaybackCursor(private val reader: BufferedReader) {
         private set
 
     init {
-        require(header == listOf("utc", "elapsed_ms", "source", "pid", "value", "unit", "quality", "phase", "event", "raw")) {
+        require(validEngineHeader(header)) {
             "Formato CSV desconhecido"
         }
     }

@@ -43,6 +43,10 @@ internal fun saveSessionContext(context: Context, csv: File, vehicle: VehiclePro
         put("protocolo", state.protocol.name)
         put("versao", context.packageManager.getPackageInfo(context.packageName, 0).versionName)
         put("tempos", times)
+        if(state.engineEnabled) {
+            put("perfil_motor",engineModes[state.engineMode])
+            putJsonArray("comandos_motor") { engineSelection(state.engineMode,state.engineCustom).forEach { add(it) } }
+        }
         val base = File(context.filesDir,"ecu-catalog.zip")
         if (base.isFile) {
             put("base_ddt_sha256",context.getSharedPreferences("drive-catalog",0).let { prefs ->
@@ -86,12 +90,12 @@ internal fun createBundle(csv: File, zip: File, options: String, vehicleId: Stri
             var header = true
             while (true) {
                 val row = readCsvRecord(reader) ?: break
-                require(row.size == 10)
+                require(row.size in 10..11)
                 if (!header) {
                     fields.add(listOf(row[2], row[3], row[5]))
                     counts[row[6]] = (counts[row[6]] ?: 0L) + 1
                 }
-                writer.write((if (header || 'r' in options) row else row.take(9) + "")
+                writer.write((if (header || 'r' in options) row else row.take(9) + "" + row.drop(10))
                     .joinToString(",") { csvField(it) } + "\r\n")
                 header = false
             }
@@ -113,7 +117,7 @@ internal fun createBundle(csv: File, zip: File, options: String, vehicleId: Stri
         write("sessao.json", buildJsonObject {
             put("arquivo", csv.name); put("fim_ms", csv.lastModified())
             put("amostras", review.count); put("duracao_ms", review.durationMs)
-            listOf("versao","protocolo","tempos","base_ddt_sha256").forEach { key -> info[key]?.let { put(key,it) } }
+            listOf("versao","protocolo","tempos","base_ddt_sha256","perfil_motor","comandos_motor").forEach { key -> info[key]?.let { put(key,it) } }
         })
         write("veiculo.json", buildJsonObject {
             put("id", vehicleId); info["veiculo"]?.let { put("nome", it) }
@@ -133,8 +137,7 @@ internal fun createBundle(csv: File, zip: File, options: String, vehicleId: Stri
             } }
         }
         write("estatisticas.json",stats)
-        val safe = stats.toString().replace("&","&amp;").replace("<","&lt;")
-        write("resumo.html","<!doctype html><meta charset=utf-8><title>RENLogger</title><h1>RENLogger</h1><p>${review.count} amostras · ${review.durationMs} ms</p><pre style='white-space:pre-wrap'>$safe</pre>")
+        writeEngineReport(csv, out, review,info,options)
         if ('d' in options) {
             write("ecus.json",info["ecus"] ?: JsonArray(emptyList()))
             write("dtcs.json",info["falhas"] ?: JsonNull)

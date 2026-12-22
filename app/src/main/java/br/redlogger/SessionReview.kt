@@ -6,7 +6,8 @@ import java.time.Instant
 internal data class SessionReview(
     val count: Long, val source: String, val markers: List<String>, val tail: List<Sample>,
     val durationMs: Long, val statistics: Map<Int, SignalStatistics>,
-    val ddtCounts: Map<String, Long> = emptyMap()
+    val ddtCounts: Map<String, Long> = emptyMap(),
+    val engineCounters:Map<String,CounterTrack> = emptyMap()
 )
 
 internal data class SignalStatistics(val valid: Long, val invalid: Long, val minimum: Double?,
@@ -36,8 +37,7 @@ private class SignalAccumulator {
 
 internal fun readSessionReview(reader: BufferedReader): SessionReview {
     val header = readCsvRecord(reader)
-    require(header == listOf("utc", "elapsed_ms", "source", "pid", "value", "unit",
-        "quality", "phase", "event", "raw")) { "Formato CSV desconhecido" }
+    require(header!=null && validEngineHeader(header)) { "Formato CSV desconhecido" }
     var count = 0L
     var source = ""
     var start: Long? = null
@@ -46,11 +46,22 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
     val markers = ArrayDeque<String>()
     val tail = ArrayDeque<Sample>()
     val ddtCounts = mutableMapOf<String, Long>()
+    val counters=linkedMapOf<String,CounterTrack>()
     val byPid = signals.associateBy { it.pid }
     while (true) {
         val row = readCsvRecord(reader) ?: break
         require(row.size == header.size) { "Registro CSV inválido" }
         if (row[2].startsWith("DDT ")) {
+            val engineId=row[3].substringAfter('|').substringBefore('|')
+            if(row[3].startsWith("EMS312X|") && engineByKey[engineId]?.counter==true && row[6]=="ok") {
+                row[4].toDoubleOrNull()?.takeIf { it in 0.0..65535.0 }?.toInt()?.let { n ->
+                    counters[engineId]=counters[engineId]?.update(n) ?: CounterTrack(n,n)
+                }
+            }
+            if(row[8].isNotBlank()) {
+                if(markers.size==100) markers.removeFirst()
+                markers.addLast("${row[1].toLong()/1000}s · ${row[8]}")
+            }
             val elapsed = row[1].toLong()
             if (start == null) start = elapsed
             end = elapsed
@@ -77,7 +88,7 @@ internal fun readSessionReview(reader: BufferedReader): SessionReview {
         count++
     }
     return SessionReview(count, source, markers.toList(), tail.toList(),
-        (end - (start ?: end)).coerceAtLeast(0), statistics.mapValues { it.value.result() }, ddtCounts)
+        (end - (start ?: end)).coerceAtLeast(0), statistics.mapValues { it.value.result() }, ddtCounts,counters)
 }
 
 internal fun readCsvRecord(reader: BufferedReader): List<String>? {

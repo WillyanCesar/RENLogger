@@ -88,8 +88,16 @@ internal fun Dashboard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                 DashboardMetric("Velocidade", latest[0x0D]?.value.takeIf { monitoring }, "km/h", Modifier.weight(1f))
                 DashboardMetric("Motor", latest[0x05]?.value.takeIf { monitoring }, "°C", Modifier.weight(1f))
-                DashboardMetric("Ignição", null, "", Modifier.weight(1f))
+                DashboardMetric("Avanço", (state.engineData["222807"]?.lastOrNull()?.value ?: latest[14]?.value).takeIf { monitoring }, "°", Modifier.weight(1f), digits=1)
             }
+        }
+        if(monitoring && state.engineEnabled) item {
+            val alcohol=state.engineData["22287B"]?.lastOrNull()?.value
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(LoggerSpace.small)) {
+                DashboardMetric(if(alcohol!=null) "Etanol DDT" else "Etanol OBD",alcohol ?: latest[82]?.value,"%",Modifier.weight(1f),digits=2)
+                DashboardMetric("Lambda",state.engineData["2228C5"]?.lastOrNull()?.value,"λ",Modifier.weight(1f),digits=3)
+            }
+            LoggerRow("Combustão e sondas",engineModes[state.engineMode],open=diagnostics)
         }
         if (monitoring && state.watches.isNotEmpty()) item {
             Column(verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {

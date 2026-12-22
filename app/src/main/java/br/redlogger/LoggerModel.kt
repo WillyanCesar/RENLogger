@@ -13,6 +13,12 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 internal data class LoggerState(
+    val engineEnabled:Boolean=false,
+    val engineMode:Int=0,
+    val engineCustom:Set<String> = emptySet(),
+    val engineData:Map<String,List<EnginePoint>> = emptyMap(),
+    val counters:Map<String,CounterTrack> = emptyMap(),
+    val engineEvents:List<String> = emptyList(),
     val canCapture: CanCapture? = null,
     val status: String = "Desconectado",
     val loadingLocal: Boolean = true,
@@ -45,7 +51,10 @@ internal data class LoggerState(
 
 internal class LoggerModel(private val app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val mutable = MutableStateFlow(LoggerState())
+    private val enginePrefs=app.getSharedPreferences("engine-acquisition",0)
+    private val mutable = MutableStateFlow(LoggerState(
+        engineMode=enginePrefs.getInt("mode",0).coerceIn(engineModes.indices),
+        engineCustom=enginePrefs.getStringSet("commands",emptySet()).orEmpty().toSet()))
     val state = mutable.asStateFlow()
     private val archive = SessionArchive(File(app.filesDir, "sessoes"), File(app.filesDir, "ultima-sessao.csv"))
     private val automaticBackups = AutomaticModuleBackups(File(app.filesDir, "ddt-backups"))
@@ -197,6 +206,7 @@ internal class LoggerModel(private val app: Application) {
         mutable.update {
             it.copy(status = "Conectando", running = true, source = source, samples = emptyList(),
                 faults = "", freeze = null, freezeStatus = "", oxygenHz = null,
+                engineEnabled=sandero,engineData=emptyMap(),counters=emptyMap(),engineEvents=emptyList(),
                 renaultCompatible = renaultCompatible, protocol = protocol, vin = "", vinReading = false,
                 linkStats = ElmSessionStats(),
                 oxygenStatus = if (simulated || autoOxygen) "" else "Selecione as sondas compatíveis em Parâmetros e falhas.",
@@ -298,9 +308,17 @@ internal class LoggerModel(private val app: Application) {
                         }
                         mutable.update { current -> current.copy(status = "Monitorando · $adapterLabel") }
                         var cursor = 0
+                        val scheduler = EngineScheduler()
+                        var manualDue = 0L
                         while (isActive) {
                             if (ddtJob != null) runDdtJob(it)
-                            val dueOxygen = oxygenGroups.filter { group ->
+                            val selected = if (sandero) engineSelection(state.value.engineMode,state.value.engineCustom)
+                                .filterTo(linkedSetOf()) { id -> !id.startsWith("01") || id.drop(2).toInt(16) in supported }
+                                else emptySet()
+                            if (sandero) scheduler.next(SystemClock.elapsedRealtime(),selected)?.let { id ->
+                                pollEngine(it,obd,id,start,scheduler,source)
+                            }
+                            val dueOxygen = if(sandero) emptyList() else oxygenGroups.filter { group ->
                                 oxygenRetry.isDue(group.first().read.requestHex, SystemClock.elapsedRealtime())
                             }
                             if (dueOxygen.isNotEmpty()) {
@@ -325,7 +343,7 @@ internal class LoggerModel(private val app: Application) {
                                     }
                                 }
                             }
-                            for (signal in profile.ifEmpty { listOf(null) }) {
+                            for (signal in (if(sandero) emptyList() else profile).ifEmpty { listOf(null) }) {
                                 if (signal != null && obdRetry.isDue(signal.pid, SystemClock.elapsedRealtime())) {
                                     val sample = obd.sample(signal) { SystemClock.elapsedRealtime() - start }
                                     obdRetry.received(signal.pid, sample.value != null, SystemClock.elapsedRealtime())
@@ -358,11 +376,13 @@ internal class LoggerModel(private val app: Application) {
                                     ) }
                                 }
                                 if (ddtJob != null) runDdtJob(it)
-                                else {
+                                else if (!sandero || SystemClock.elapsedRealtime() >= manualDue) {
                                     val groups = watchGroups(state.value.watches.filter {
-                                        ddtRetry.isDue(it.id, SystemClock.elapsedRealtime())
+                                        !(it.ecu.target == injectionCanTarget && it.read.requestHex in selected) &&
+                                            ddtRetry.isDue(it.id, SystemClock.elapsedRealtime())
                                     })
                                     if (groups.isNotEmpty()) {
+                                        manualDue = SystemClock.elapsedRealtime()+300
                                         cursor %= groups.size
                                         val group = groups[cursor++]
                                         val recordingAt = state.value.recordingStartedAt
@@ -380,11 +400,11 @@ internal class LoggerModel(private val app: Application) {
                                             watch.id to values.getValue(watch.id)
                                         }) }
                                         if (recordingAt != null && recordingAt == current.recordingStartedAt && active.isNotEmpty()) {
-                                            writeRows(active.map { watch -> values.getValue(watch.id).csv(watch, elapsed, current.phase) })
+                                            writeRows(active.map { watch -> values.getValue(watch.id).csv(watch, elapsed, current.phase)+"," })
                                         }
                                     }
                                 }
-                                delay(40)
+                                delay(if(sandero) 5L else 40L)
                             }
                         }
                     }
@@ -717,12 +737,82 @@ internal class LoggerModel(private val app: Application) {
         mutable.update { it.copy(phase = phase, markerQueued = true) }
     }
 
+    fun chooseEngine(mode:Int,custom:Set<String>) {
+        if(state.value.recording) return
+        enginePrefs.edit().putInt("mode",mode).putStringSet("commands",custom).apply()
+        mutable.update { it.copy(engineMode=mode,engineCustom=custom,engineData=emptyMap(),
+            counters=emptyMap(),engineEvents=emptyList(),oxygenHz=null) }
+    }
+
+    private suspend fun pollEngine(link:ElmLink,obd:Obd,id:String,start:Long,scheduler:EngineScheduler,source:String) {
+        val begin=SystemClock.elapsedRealtime()
+        val recording=state.value.recordingStartedAt
+        val fields=engineCommands.getValue(id)
+        val signal=when(id) {
+            "222449" -> signals.first { it.pid==0x14 }
+            "22244A" -> signals.first { it.pid==0x15 }
+            else -> if(id.startsWith("01")) signals.first { it.pid==id.drop(2).toInt(16) } else null
+        }
+        var quality="ok"
+        var raw=""
+        val obdSample=if(id.startsWith("01")) obd.sample(checkNotNull(signal)) { SystemClock.elapsedRealtime()-start } else null
+        if(obdSample!=null) {
+            raw=obdSample.raw
+            quality=obdSample.quality
+        } else try {
+            raw=readDdtResponse(link,injectionCanTarget,engineRequests.getValue(id),defaultAddressConfigured=true)
+        } catch(e:DdtNoResponse) { quality="sem resposta" }
+        catch(e:DdtResponseMismatch) { quality="resposta incompatível"; raw=e.raw }
+        val end=SystemClock.elapsedRealtime()
+        val ms=end-start
+        val utc=obdSample?.utc ?: java.time.Instant.now()
+        val points=fields.associate { f ->
+            val v=if(obdSample!=null) obdSample.value else if(quality=="ok") f.decode(raw) else null
+            f.key to EnginePoint(ms,v,if(v==null && quality=="ok") "incompleta" else quality,end-begin)
+        }
+        scheduler.received(id,points.values.any { it.value!=null },begin,end)
+        if(recording!=state.value.recordingStartedAt || id !in engineSelection(state.value.engineMode,state.value.engineCustom)) return
+        val shared=state.value.watches.filter { it.ecu.target==injectionCanTarget && it.read.requestHex==id }
+        val live=if(shared.isEmpty()) emptyMap() else pollGroup(shared) { _,_ ->
+            if(quality!="ok") throw DdtNoResponse()
+            raw
+        }
+        mutable.update { old ->
+            val data=old.engineData+points.mapValues { (key,p) -> (old.engineData[key].orEmpty()+p).takeLast(180) }
+            val n=points[id]?.value?.toInt()
+            val prev=old.counters[id]
+            val track=if(fields.first().counter && n!=null) prev?.update(n) ?: CounterTrack(n,n) else null
+            val change=if(track!=null && prev!=null && track.last!=prev.last)
+                "${ms/1000.0}s · ${fields.first().label} · ${prev.last} → ${track.last}" else null
+            old.copy(engineData=data,live=old.live+live,
+                oxygenHz=engineHz(data["222449"].orEmpty()),
+                counters=if(track==null) old.counters else old.counters+(id to track),
+                engineEvents=if(change==null) old.engineEvents else (old.engineEvents+change).takeLast(100))
+        }
+        val point=points.values.first()
+        if(signal!=null) {
+            saveSample(obdSample ?: Sample(signal,utc,ms,point.value?.div(1000),point.quality,raw),
+                if(obdSample!=null) source else "Renault DDT 7E0/7E8 EMS312X $id",end-begin)
+        } else if(state.value.recording) {
+            val event=marker.orEmpty()
+            marker=null
+            mutable.update { it.copy(markerQueued=false) }
+            writeRows(fields.mapIndexed { index,f ->
+                val p=points.getValue(f.key)
+                listOf(utc.toString(),ms.toString(),"DDT 7E0/7E8 EMS312X","EMS312X|${f.key}|${f.label}",
+                    p.value?.toString().orEmpty(),f.unit,p.quality,state.value.phase,if(index==0) event else "",raw,
+                    p.latency.toString()).joinToString(",") { csvField(it) }
+            })
+        }
+    }
+
     private var recordingVehicle: VehicleProfile? = null
 
     fun startRecording(vehicle: VehicleProfile) {
         if (!state.value.status.startsWith("Monitorando") || state.value.recording || ddtJob != null) return
         runCatching {
-            staging.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n")
+            staging.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw,latency_ms\r\n")
+            mutable.update { it.copy(counters=emptyMap(),engineEvents=emptyList(),engineData=emptyMap()) }
             rows = 0
             timing.start()
             recordingVehicle = vehicle
@@ -805,14 +895,14 @@ internal class LoggerModel(private val app: Application) {
         return watches
     }
 
-    private fun saveSample(sample: Sample, source: String) {
+    private fun saveSample(sample: Sample, source: String, latency:Long?=null) {
         val event = marker
         marker = null
         mutable.update { it.copy(samples = (it.samples + sample).takeLast(540), markerQueued = false) }
         if (!state.value.recording) return
         val row = listOf(sample.utc.toString(), sample.elapsedMs.toString(), source, hex(sample.signal.pid),
             sample.value?.toString().orEmpty(), sample.signal.definition.unit, sample.quality,
-            state.value.phase, event.orEmpty(), sample.raw).joinToString(",") { csvField(it) }
+            state.value.phase, event.orEmpty(), sample.raw, latency?.toString().orEmpty()).joinToString(",") { csvField(it) }
         // Serialização com as ações de iniciar/finalizar, sem manter descritor aberto.
         writeRows(listOf(row))
     }
@@ -856,7 +946,15 @@ internal class LoggerModel(private val app: Application) {
             runCatching {
                 withContext(Dispatchers.IO) {
                     requireNotNull(app.contentResolver.openOutputStream(uri, "wt"))
-                        .use { archive.write(session.id, it, zipped) }
+                        .use { stream ->
+                            if(!zipped) archive.write(session.id,stream,false) else {
+                                val tmp=File.createTempFile("analise-", ".zip", app.cacheDir)
+                                try {
+                                    createBundle(archive.resolve(session.id),tmp,"rd",session.vehicleId)
+                                    tmp.inputStream().use { it.copyTo(stream) }
+                                } finally { tmp.delete() }
+                            }
+                        }
                 }
                 mutable.update { it.copy(message = "Sessão exportada") }
             }.onFailure { if (it is CancellationException) throw it else report(it) }

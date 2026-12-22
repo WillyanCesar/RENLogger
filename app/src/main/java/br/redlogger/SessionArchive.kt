@@ -58,7 +58,7 @@ internal class SessionArchive(private val directory: File, private val legacy: F
         }
     }.flowOn(Dispatchers.IO)
 
-    private fun resolve(id: String): File = if (id == legacy.name) legacy else {
+    fun resolve(id: String): File = if (id == legacy.name) legacy else {
             require(id.matches(archiveName)) { "Sessão inválida" }
             File(directory, id)
         }
