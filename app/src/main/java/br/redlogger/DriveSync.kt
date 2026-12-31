@@ -63,6 +63,11 @@ internal class DriveStore(val context: Context) {
         schedule()
     }
     fun schedule(force: Boolean = false) {
+        try { scheduleJob(force) } catch (e: Exception) {
+            prefs.edit().putString("notice","Fila pausada • " + transferReason(e)).apply()
+        }
+    }
+    private fun scheduleJob(force: Boolean) {
         if (!configured || pending().isEmpty() || (!force && scheduler.getPendingJob(JOB) != null)) return
         val network = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         if (wifi) network.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -72,6 +77,30 @@ internal class DriveStore(val context: Context) {
         if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS)
             prefs.edit().putString("notice","Fila pausada. Toque em sincronizar.").apply()
     }
+}
+
+private class TransferFailure(val reason: String): IOException(reason)
+internal fun transferReason(e: Throwable): String = when(e) {
+    is TransferFailure -> e.reason
+    is SocketTimeoutException -> "Tempo esgotado aguardando resposta"
+    is UnknownHostException, is ConnectException -> "Servidor inacessível. Confira a internet"
+    is GeneralSecurityException -> "Convite indisponível. Reconecte a central"
+    is SecurityException -> "Acesso recusado. Confira as permissões"
+    is FileNotFoundException, is NoSuchElementException -> "Arquivo ou destino indisponível"
+    is org.json.JSONException -> "Resposta ou metadados inválidos"
+    is IOException -> if(e.message?.contains("ENOSPC")==true) "Espaço insuficiente" else "Erro de leitura ou gravação • "+e.javaClass.simpleName
+    is IllegalArgumentException -> e.message?.takeIf { it.startsWith("Registro CSV") || it.startsWith("Campo CSV") || it.startsWith("Formato CSV") } ?: "Dados inválidos"
+    else -> "Falha • "+e.javaClass.simpleName
+}
+
+internal fun receiverReason(code:String) = when(code) {
+    "denied" -> "Convite recusado pela central"
+    "busy" -> "Central ocupada"
+    "invalid" -> "Central recusou o formato ou tamanho do pacote"
+    "restart" -> "Envio expirou"
+    "integrity" -> "A soma de verificação do ZIP divergiu"
+    "retry" -> "Falha na central. Confira a pasta e as permissões do Drive"
+    else -> "Erro na central"
 }
 
 private fun post(network: Network, invite: String, request: JSONObject): JSONObject {
@@ -93,10 +122,9 @@ private fun post(network: Network, invite: String, request: JSONObject): JSONObj
             conn.disconnect()
             conn = open(next)
         }
-        check(conn.responseCode == 200)
+        if(conn.responseCode != 200) throw TransferFailure("Servidor HTTP "+conn.responseCode)
         val reply = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        if (reply.optString("error") == "denied") throw SecurityException()
-        check(!reply.has("error"))
+        if (reply.has("error")) throw TransferFailure(receiverReason(reply.optString("error")))
         return reply
     } finally { conn.disconnect() }
 }
@@ -130,15 +158,12 @@ class DriveJob : JobService() {
                         ensureActive()
                         val item = store.prefs.getString("q:$id",null) ?: continue
                         try {
-                            upload(store,id,item,checkNotNull(params.network))
+                            store.prefs.edit().putString("s:$id","Preparando ZIP").apply()
+                            upload(store,id,item,params.network ?: throw TransferFailure("Rede indisponível"))
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
                             if (store.prefs.getString("q:$id",null) != item) continue
-                            val status = when (e) {
-                                is SecurityException, is GeneralSecurityException -> "Acesso recusado · reconecte"
-                                is IllegalArgumentException -> "Arquivo ou configuração inválida"
-                                else -> "Falha · nova tentativa automática"
-                            }
+                            val status = "Falha • " + transferReason(e) + " • nova tentativa automática"
                             store.prefs.edit().putString("s:$id",status).apply()
                         }
                     }
@@ -152,7 +177,7 @@ class DriveJob : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         task?.cancel()
         val store = DriveStore(this)
-        store.pending().filter { store.status(it).startsWith("Enviando") }.forEach {
+        store.pending().filter { store.status(it).startsWith("Enviando") || store.status(it) == "Preparando ZIP" }.forEach {
             store.prefs.edit().putString("s:$it","Aguardando rede").apply()
         }
         return true
@@ -174,10 +199,11 @@ class DriveJob : JobService() {
             if (!active()) { tmp.delete(); return }
             check(tmp.renameTo(file))
         }
+        if(file.length() !in 1L..536870912L) throw TransferFailure("ZIP vazio ou maior que 512 MiB")
         val hash = file.sha256sum()
         val size = file.length()
         val date = session.updatedAt.atZone(ZoneId.of("America/Sao_Paulo")).toLocalDate().toString()
-        val name = File(csv.path+".json").takeIf { it.exists() }?.let { JSONObject(it.readText()).optString("veiculo") }
+        val name = File(csv.path+".json").takeIf { it.exists() }?.let { runCatching { JSONObject(it.readText()).optString("veiculo") }.getOrNull() }
         val vehicle = (name ?: "Veiculo").replace(Regex("[^A-Za-z0-9 _-]"),"_").take(48) + "-" + (session.vehicleId?.take(8) ?: "antigo")
         val request = JSONObject().put("hash",hash).put("size",size).put("date",date)
             .put("vehicle",vehicle).put("session",id.removeSuffix(".csv").takeLast(36))
@@ -194,7 +220,7 @@ class DriveJob : JobService() {
                 currentCoroutineContext().ensureActive()
                 if (!active()) return
                 if (reply.has("file")) {
-                    check(reply.getString("hash") == hash)
+                    if(reply.optString("hash") != hash) throw TransferFailure(receiverReason("integrity"))
                     val remote = reply.getString("file")
                     require(remote.matches(Regex("[A-Za-z0-9_-]{10,150}")))
                     check(prefs.edit().remove("q:$id").putString("s:$id","Enviado")
@@ -204,7 +230,7 @@ class DriveJob : JobService() {
                     return
                 }
                 val next = reply.getLong("next")
-                check(next in 1 until size && next > offset)
+                if(next !in 1 until size || next <= offset) throw TransferFailure("Central não confirmou o bloco enviado")
                 offset = next
             }
         }

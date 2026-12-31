@@ -66,11 +66,11 @@ class MainActivity : ComponentActivity() {
         model.importDefinitions(it)
     }
     private val exportCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        pendingCsv?.let { session -> uri?.let { model.export(it, session, false) } }
+        pendingCsv?.let { session -> if(uri==null) model.exportNotice(session.id,"Exportação cancelada") else model.export(uri, session, false) }
         pendingCsv = null
     }
     private val exportZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        pendingZip?.let { session -> uri?.let { model.export(it, session, true) } }
+        pendingZip?.let { session -> if(uri==null) model.exportNotice(session.id,"Exportação cancelada") else model.export(uri, session, true) }
         pendingZip = null
     }
 
@@ -109,6 +109,18 @@ class MainActivity : ComponentActivity() {
             model.disconnect()
         }
         super.onDestroy()
+    }
+
+    private fun chooseExport(session: SavedSession, zip: Boolean, name: String) {
+        if (pendingZip!=null || pendingCsv!=null) return
+        try {
+            if (zip) { pendingZip=session; exportZip.launch(name) }
+            else { pendingCsv=session; exportCsv.launch(name) }
+        } catch (e: Exception) {
+            pendingZip=null
+            pendingCsv=null
+            model.exportNotice(session.id, "Não foi possível abrir o seletor de arquivos • "+e.javaClass.simpleName)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -386,9 +398,21 @@ class MainActivity : ComponentActivity() {
         }
         sessions.firstOrNull { it.id == detailId }?.let { session ->
             LoggerDialog("Detalhe da sessão", sessionDate.format(session.updatedAt), "Logs", { detailId = null }) {
+                if(state.exportId==session.id) {
+                    Text(state.exportStatus)
+                    if(state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 val review = state.review.takeIf { state.reviewing == session.id }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
                     item { DriveSession(drive, session) }
+                    item {
+                        Panel("Salvar em Downloads/RENLogger") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
+                                Button({ model.export(null,session,false) }, Modifier.weight(1f), enabled=!state.exporting) { Text("Salvar CSV") }
+                                Button({ model.export(null,session,true) }, Modifier.weight(1f), enabled=!state.exporting) { Text("Salvar ZIP") }
+                            }
+                        }
+                    }
                     if (review == null) item {
                         if (state.reviewing == session.id) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else LoggerNotice("Sessão indisponível", state.message.ifBlank { "Abra a gravação novamente." })
@@ -401,9 +425,8 @@ class MainActivity : ComponentActivity() {
                                     Text("${engineByKey.getValue(key).label} · ${c.first} → ${c.last} · novas ${if(c.count>1) c.increases else "—"} · quedas ${c.resets}")
                                 }
                                 if(review.engineCounters.isEmpty()) Text("Sem contadores válidos nesta sessão.")
-                                OutlinedButton({
-                                    pendingZip=session
-                                    exportZip.launch("RENLogger-analise-${session.updatedAt.epochSecond}.zip")
+                                OutlinedButton(enabled=!state.exporting, onClick={
+                                    chooseExport(session,true,"RENLogger-analise-${session.updatedAt.epochSecond}.zip")
                                 }) { Text("Exportar relatório completo") }
                             }
                         }
@@ -433,13 +456,11 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LoggerSpace.small)) {
-                            OutlinedButton(modifier = Modifier.weight(1f), onClick = {
-                                pendingCsv = session
-                                exportCsv.launch("red-logger-${session.updatedAt.epochSecond}.csv")
+                            OutlinedButton(enabled=!state.exporting, modifier = Modifier.weight(1f), onClick = {
+                                chooseExport(session,false,"red-logger-${session.updatedAt.epochSecond}.csv")
                             }) { Text("Exportar CSV") }
-                            OutlinedButton(modifier = Modifier.weight(1f), onClick = {
-                                pendingZip = session
-                                exportZip.launch("red-logger-${session.updatedAt.epochSecond}.zip")
+                            OutlinedButton(enabled=!state.exporting, modifier = Modifier.weight(1f), onClick = {
+                                chooseExport(session,true,"red-logger-${session.updatedAt.epochSecond}.zip")
                             }) { Text("Exportar ZIP") }
                         }
                     }

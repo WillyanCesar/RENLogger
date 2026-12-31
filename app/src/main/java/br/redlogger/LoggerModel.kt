@@ -28,6 +28,7 @@ internal data class LoggerState(
     val faults: String = "",
     val definitions: List<DdtEntry> = emptyList(),
     val message: String = "",
+    val exportId: String? = null, val exportStatus: String = "", val exporting: Boolean = false,
     val recording: Boolean = false,
     val sessions: List<SavedSession> = emptyList(),
     val review: SessionReview? = null,
@@ -941,23 +942,57 @@ internal class LoggerModel(private val app: Application) {
         }
     }
 
-    fun export(uri: Uri, session: SavedSession, zipped: Boolean) {
+    fun exportNotice(id: String, text: String) {
+        mutable.update { it.copy(exportId=id, exportStatus=text, message=text, exporting=false) }
+    }
+
+    fun export(uri: Uri?, session: SavedSession, zipped: Boolean) {
+        if (mutable.value.exporting) return
+        mutable.update { it.copy(exportId=session.id, exporting=true, exportStatus=if(zipped) "Preparando ZIP…" else "Copiando CSV…") }
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    requireNotNull(app.contentResolver.openOutputStream(uri, "wt"))
-                        .use { stream ->
-                            if(!zipped) archive.write(session.id,stream,false) else {
-                                val tmp=File.createTempFile("analise-", ".zip", app.cacheDir)
-                                try {
-                                    createBundle(archive.resolve(session.id),tmp,"rd",session.vehicleId)
-                                    tmp.inputStream().use { it.copyTo(stream) }
-                                } finally { tmp.delete() }
-                            }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val csv = archive.resolve(session.id)
+                    require(csv.isFile && csv.length()>0)
+                    val tmp = if(zipped) File.createTempFile("analise-", ".zip", app.cacheDir) else null
+                    try {
+                        val complete = if(tmp!=null) exportBundle(csv,tmp,session.vehicleId) else true
+                        mutable.update { it.copy(exportStatus="Gravando arquivo…") }
+                        val source = tmp ?: csv
+                        val resolver = app.contentResolver
+                        val values = android.content.ContentValues()
+                        val target = uri ?: run {
+                            val ext = if(zipped) "zip" else "csv"
+                            values.put("_display_name","RENLogger-"+session.updatedAt.epochSecond+".$ext")
+                            values.put("mime_type",if(zipped) "application/zip" else "text/csv")
+                            values.put("relative_path",android.os.Environment.DIRECTORY_DOWNLOADS+"/RENLogger")
+                            values.put("is_pending",1)
+                            resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
+                                ?: throw java.io.IOException()
                         }
+                        try {
+                            val output = resolver.openOutputStream(target,"w") ?: throw java.io.IOException()
+                            output.use { dest ->
+                                source.inputStream().use { input -> check(input.copyTo(dest)==source.length()) }
+                                dest.flush()
+                            }
+                            if(uri==null) {
+                                values.clear()
+                                values.put("is_pending",0)
+                                check(resolver.update(target,values,null,null)==1)
+                            }
+                        } catch(e:Exception) {
+                            if(uri==null) runCatching { resolver.delete(target,null,null) }
+                            throw e
+                        }
+                        val where = if(uri==null) " em Downloads/RENLogger" else ""
+                        if(!complete) "ZIP de recuperação salvo$where com o CSV original. Relatório indisponível."
+                        else if(zipped) "ZIP exportado$where" else "CSV exportado$where"
+                    } finally { tmp?.delete() }
                 }
-                mutable.update { it.copy(message = "Sessão exportada") }
-            }.onFailure { if (it is CancellationException) throw it else report(it) }
+                exportNotice(session.id,result)
+            } catch(e: CancellationException) { throw e }
+            catch(e: Exception) { exportNotice(session.id,"Falha na exportação • "+transferReason(e)) }
         }
     }
 

@@ -72,6 +72,25 @@ class EngineTest {
         assertEquals(3,track.increases)
         assertEquals(1,track.resets)
     }
+    @Test fun recoveryKeepsOriginal() {
+        val csv=File(dir,"antigo.csv")
+        val zip=File(dir,"export.zip")
+        val header="utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw\r\n"
+        csv.writeText(header+"2026-12-22T12:34:56Z,100,OBD,14,0.8,V,ok,,,abc\r\n")
+        File(csv.path+".json").writeText("{")
+        val before=csv.readBytes()
+        assertTrue(exportBundle(csv,zip,null))
+        ZipFile(zip).use { assertTrue(it.getEntry("resumo.html")!=null) }
+        assertTrue(before.contentEquals(csv.readBytes()))
+        csv.appendText("incompleto")
+        val broken=csv.readBytes()
+        assertFalse(exportBundle(csv,zip,null))
+        ZipFile(zip).use { z ->
+            assertTrue(z.getInputStream(z.getEntry("dados.csv")).readBytes().contentEquals(broken))
+        }
+        assertTrue(broken.contentEquals(csv.readBytes()))
+        assertTrue(receiverReason("busy")!=receiverReason("denied"))
+    }
     @Test fun combinedTimeline() {
         val csv=File(dir,"session.csv")
         csv.writeText("utc,elapsed_ms,source,pid,value,unit,quality,phase,event,raw,latency_ms\n")

@@ -45,6 +45,11 @@ internal fun DrivePanel(store: DriveStore, sessions: List<SavedSession>) {
     Panel("Google Drive · Central") {
         if (store.configured) {
             Text("${pending.size} na fila · ${if (store.wifi) "Somente Wi-Fi" else "Qualquer rede"}")
+            val states = pending.map { store.status(it) }
+            states.firstOrNull { it.startsWith("Enviando") || it == "Preparando ZIP" }?.let { Text(it) }
+            states.filter { it.startsWith("Falha") }.groupingBy { it }.eachCount().forEach { (reason,count) ->
+                Text("$count × $reason", color=MaterialTheme.colorScheme.error)
+            }
             val last = prefs.getLong("last",0)
             if (last > 0) Text("Último envio · " + DateFormat.getDateTimeInstance().format(Date(last)))
             prefs.getString("notice",null)?.let { Text(it) }
@@ -90,7 +95,7 @@ internal fun DrivePanel(store: DriveStore, sessions: List<SavedSession>) {
                         prefs.edit().putBoolean("auto",auto).putBoolean("wifi",wifi).putString("options",flags).apply()
                         store.schedule(true)
                         open=false
-                    } catch (_: Exception) { error="Não foi possível conectar. Confira a internet e o convite." }
+                    } catch (e: Exception) { error=transferReason(e) }
                     finally { busy=false }
                 }
             }) { Text(if(busy) "Verificando…" else "Aceitar e salvar") }},
@@ -109,6 +114,10 @@ internal fun DriveSession(store: DriveStore, session: SavedSession) {
     var confirm by remember(id) { mutableStateOf(false) }
     val context = LocalContext.current
     Panel("Drive · "+store.status(id)) {
+        if (id in store.pending()) {
+            Text(store.status(id))
+            if (store.status(id).startsWith("Falha")) TextButton({store.schedule(true)}) { Text("Tentar novamente") }
+        }
         if (store.configured && id !in store.pending()) TextButton({confirm=true}) {
             Text(if (store.prefs.contains("link:$id")) "Verificar ou reenviar" else "Enviar para análise")
         }

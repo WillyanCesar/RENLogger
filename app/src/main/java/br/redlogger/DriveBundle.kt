@@ -72,7 +72,7 @@ internal fun saveSessionContext(context: Context, csv: File, vehicle: VehiclePro
 internal fun createBundle(csv: File, zip: File, options: String, vehicleId: String?,
     history: Map<String, *> = emptyMap<String,String>(), backups: File? = null) {
     val info = File(csv.path + ".json").takeIf { it.isFile }?.let {
-        Json.parseToJsonElement(it.readText()).jsonObject
+        try { Json.parseToJsonElement(it.readText()).jsonObject } catch (_: IllegalArgumentException) { null }
     } ?: JsonObject(emptyMap())
     val review = csv.bufferedReader().use(::readSessionReview)
     val fields = linkedSetOf<List<String>>()
@@ -155,5 +155,23 @@ internal fun createBundle(csv: File, zip: File, options: String, vehicleId: Stri
                     write("backups/${file.name}",raw)
             }
         }
+    }
+}
+
+internal fun exportBundle(csv: File, zip: File, vehicleId: String?): Boolean {
+    try {
+        createBundle(csv,zip,"rd",vehicleId)
+        return true
+    } catch (e: Exception) {
+        if (e is java.io.IOException || e is SecurityException) throw e
+        ZipOutputStream(zip.outputStream().buffered()).use { out ->
+            out.putNextEntry(ZipEntry("dados.csv"))
+            csv.inputStream().use { it.copyTo(out) }
+            out.closeEntry()
+            out.putNextEntry(ZipEntry("aviso.txt"))
+            out.write(("Relatório indisponível. CSV original preservado. "+transferReason(e)).toByteArray())
+            out.closeEntry()
+        }
+        return false
     }
 }
